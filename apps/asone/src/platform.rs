@@ -204,9 +204,9 @@ pub const ANDROID_DEFAULT_OUTPUT: &str = "/storage/emulated/0/Pictures/AsOne";
 pub const FILE_OPS: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
 /// Czy można odczytać schowek przyciskiem „Wklej”.
 pub const CAN_PASTE: bool = true;
-/// Czy platforma obsługuje cichy odczyt schowka przy najechaniu kursorem na pole nazwy (desktop).
-/// W przeglądarce wymaga gestu kliknięcia, a na Androidzie brak kursora i system wyświetla toast.
-pub const CAN_HOVER_PASTE: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
+/// Czy platforma obsługuje odczyt schowka przy najechaniu kursorem na pole nazwy (desktop
+/// i przeglądarka po przyznaniu uprawnienia `clipboard-read`; na Androidzie brak kursora).
+pub const CAN_HOVER_PASTE: bool = !cfg!(target_os = "android");
 /// „Wklej smartfon” ze schowka (obraz albo skopiowany plik) – desktop.
 pub const CAN_PASTE_IMAGE: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
 /// „Wklej smartfon z pliku…” – desktop i przeglądarka.
@@ -238,7 +238,7 @@ pub struct Pickers {
     tx: Sender<PickerEvent>,
     pub rx: Receiver<PickerEvent>,
     ctx: egui::Context,
-    #[cfg_attr(any(target_os = "android", target_arch = "wasm32"), allow(dead_code))]
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     hover_inflight: Arc<AtomicBool>,
 }
 
@@ -411,7 +411,7 @@ impl Pickers {
         }
     }
 
-    /// Cichy odczyt tekstu ze schowka w tle (po najechaniu kursorem na pole nazwy; tylko desktop).
+    /// Cichy odczyt tekstu ze schowka w tle (po najechaniu kursorem na pole nazwy; desktop i przeglądarka).
     pub fn paste_text_hover(&self) {
         #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
         {
@@ -427,6 +427,26 @@ impl Pickers {
                     let _ = tx.send(PickerEvent::Pasted { text, auto: true });
                     ctx.request_repaint();
                 }
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            use std::sync::atomic::Ordering;
+            if self.hover_inflight.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let (tx, ctx, inflight) = (self.tx.clone(), self.ctx.clone(), self.hover_inflight.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Some(window) = web_sys::window() {
+                    let promise = window.navigator().clipboard().read_text();
+                    if let Ok(v) = wasm_bindgen_futures::JsFuture::from(promise).await
+                        && let Some(text) = v.as_string()
+                    {
+                        let _ = tx.send(PickerEvent::Pasted { text, auto: true });
+                        ctx.request_repaint();
+                    }
+                }
+                inflight.store(false, Ordering::Release);
             });
         }
     }

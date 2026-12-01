@@ -222,7 +222,8 @@ fn menu_contents(index: usize, ui: &mut Ui, settings: &Settings, state: MenuStat
                 if item(ui, t!("Eksport i limity…"), "") {
                     out.push(MenuAction::Preferences(PrefsSection::Export));
                 }
-                if item(ui, t!("Nazwy i schowek…"), "") {
+                let naming_menu = if crate::platform::CAN_HOVER_PASTE { t!("Nazwy i schowek…") } else { t!("Nazwy plików…") };
+                if item(ui, naming_menu, "") {
                     out.push(MenuAction::Preferences(PrefsSection::Naming));
                 }
                 if item(ui, t!("Usuwanie tła (AI)…"), "") {
