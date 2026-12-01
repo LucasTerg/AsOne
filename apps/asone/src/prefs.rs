@@ -2,7 +2,10 @@
 
 use egui::{RichText, Ui, vec2};
 
-use crate::settings::{AiModel, BarStyle, CanvasColor, EditModel, HideItem, ModelFile, PrefsSection, Settings, TabTitle, UI_SCALES};
+use crate::settings::{
+    AiModel, BarStyle, CanvasColor, DateFormatPref, DatePositionPref, EditModel, HideItem, ModelFile, PrefsSection, SeparatorPref,
+    Settings, TabTitle, UI_SCALES,
+};
 use crate::theme::{self, ThemeKind};
 
 #[derive(Default)]
@@ -25,6 +28,8 @@ pub struct PrefsResult {
     pub pick_model: Option<ModelFile>,
     /// Android: pole tekstowe do edycji w systemowym oknie (cel, bieżąca wartość).
     pub edit_text: Option<(crate::platform::TextTarget, String)>,
+    /// Wznów automatyczne wklejanie ze schowka w bieżącej sesji.
+    pub resume_hover_paste: bool,
 }
 
 /// Android: pole klucza otwiera systemowe okno z klawiaturą (pola egui jej tam nie dostają).
@@ -71,7 +76,7 @@ impl PrefsDialog {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, download: Option<&DownloadView>) -> PrefsResult {
+    pub fn show(&mut self, ctx: &egui::Context, download: Option<&DownloadView>, hover_paste_paused: bool) -> PrefsResult {
         let mut result = PrefsResult::default();
         if !self.open {
             return result;
@@ -80,7 +85,7 @@ impl PrefsDialog {
         let mut close = false;
         // Stały rozmiar startowy; panele wypełniają dokładnie wnętrze okna, więc okno nie „rośnie”
         // z klatki na klatkę (jak przy liczeniu wysokości z `available_height`).
-        let size = vec2(740.0, 520.0);
+        let size = vec2(740.0, 560.0);
         egui::Window::new(t!("Preferencje"))
             .id(egui::Id::new("asone_prefs"))
             .open(&mut open)
@@ -116,6 +121,7 @@ impl PrefsDialog {
                     for (section, label) in [
                         (PrefsSection::Interface, t!("Interfejs")),
                         (PrefsSection::Export, t!("Eksport i limity")),
+                        (PrefsSection::Naming, t!("Nazwy i schowek")),
                         (PrefsSection::Ai, t!("Usuwanie tła (AI)")),
                         (PrefsSection::Retouch, t!("Retusz (LaMa)")),
                         (PrefsSection::Upscale, t!("Powiększanie (waifu2x)")),
@@ -139,6 +145,7 @@ impl PrefsDialog {
                             match self.section {
                                 PrefsSection::Interface => interface_page(ui, &mut self.draft),
                                 PrefsSection::Export => export_page(ui, &mut self.draft),
+                                PrefsSection::Naming => naming_page(ui, &mut self.draft, hover_paste_paused, &mut result),
                                 PrefsSection::Ai => ai_page(ui, &mut self.draft, download, &mut result),
                                 PrefsSection::Retouch => retouch_page(ui, &mut self.draft, download, &mut result),
                                 PrefsSection::Upscale => upscale_page(ui, &mut self.draft),
@@ -333,6 +340,178 @@ fn export_page(ui: &mut Ui, s: &mut Settings) {
     ui.add_space(10.0);
     if ui.button(t!("Przywróć domyślne (3000 × 3600, 3 MB)")).clicked() {
         s.reset_section(PrefsSection::Export);
+    }
+}
+
+fn pad_label(pad: u8) -> &'static str {
+    match pad {
+        2 => t!("2 cyfry (01, 02, 10)"),
+        3 => t!("3 cyfry (001, 002, 010)"),
+        _ => t!("Bez zer (1, 2, 10)"),
+    }
+}
+
+fn naming_page(ui: &mut Ui, s: &mut Settings, hover_paste_paused: bool, result: &mut PrefsResult) {
+    let pal = theme::p();
+    ui.heading(t!("Nazwy i schowek"));
+    ui.colored_label(
+        pal.text_dim,
+        t!("Domyślnie wszystkie opcje poniżej są wyłączone (AsOne działa bez zmian). Włącz wybrane reguły poniżej."),
+    );
+    ui.add_space(8.0);
+
+    ui.label(RichText::new(t!("Schowek")).strong());
+    ui.add_space(4.0);
+    egui::Grid::new("prefs_clipboard").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
+        row(ui, t!("Auto-wklejanie"), |ui| {
+            ui.vertical(|ui| {
+                ui.add_enabled(
+                    crate::platform::CAN_HOVER_PASTE,
+                    egui::Checkbox::new(&mut s.auto_paste_on_hover, t!("Wczytuj nazwę ze schowka po najechaniu na pole")),
+                );
+                if crate::platform::CAN_HOVER_PASTE {
+                    ui.colored_label(
+                        pal.text_dim,
+                        t!(
+                            "Gdy pole „Wklej nazwę” jest puste – wklei od razu. Gdy coś już wpisano – \
+                             zapyta, czy wprowadzić nową nazwę (z opcją wyłączenia na tę sesję)."
+                        ),
+                    );
+                } else if cfg!(target_arch = "wasm32") {
+                    ui.colored_label(
+                        pal.warning,
+                        t!("W przeglądarce odczyt schowka bez kliknięcia jest zablokowany – użyj przycisku „Wklej”."),
+                    );
+                } else {
+                    ui.colored_label(
+                        pal.warning,
+                        t!("Na Androidzie brak najechania kursorem – użyj przycisku „Wklej”."),
+                    );
+                }
+                if hover_paste_paused && s.auto_paste_on_hover && crate::platform::CAN_HOVER_PASTE {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(pal.warning, t!("Wstrzymano na resztę bieżącej sesji."));
+                        if ui.small_button(t!("Wznów teraz")).clicked() {
+                            result.resume_hover_paste = true;
+                        }
+                    });
+                }
+            });
+        });
+    });
+
+    ui.add_space(10.0);
+    ui.separator();
+    ui.add_space(6.0);
+    ui.label(RichText::new(t!("Nazewnictwo przy zapisie")).strong());
+    ui.add_space(4.0);
+    egui::Grid::new("prefs_naming").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
+        row(ui, t!("Zapis bez nazwy"), |ui| {
+            ui.vertical(|ui| {
+                ui.checkbox(&mut s.allow_empty_name, t!("Pozwól zapisać bez wklejania nazwy (sama numeracja 1, 2, 3…)"));
+                ui.colored_label(
+                    pal.text_dim,
+                    t!("Gdy pole nazwy jest puste, pliki zostaną ponumerowane od „Start nr” (np. 1.jpg, 2.jpg, 3.jpg)."),
+                );
+            });
+        });
+        row(ui, t!("Data w nazwie"), |ui| {
+            ui.checkbox(&mut s.append_date, t!("Dopisuj bieżącą datę automatycznie"));
+        });
+        row(ui, t!("Format daty"), |ui| {
+            ui.add_enabled_ui(s.append_date, |ui| {
+                egui::ComboBox::from_id_salt("date_format")
+                    .width(240.0)
+                    .selected_text(s.date_format.label())
+                    .show_ui(ui, |ui| {
+                        for fmt in DateFormatPref::ALL {
+                            ui.selectable_value(&mut s.date_format, fmt, fmt.label());
+                        }
+                    });
+            });
+        });
+        row(ui, t!("Miejsce daty"), |ui| {
+            ui.add_enabled_ui(s.append_date, |ui| {
+                egui::ComboBox::from_id_salt("date_position")
+                    .width(260.0)
+                    .selected_text(s.date_position.label())
+                    .show_ui(ui, |ui| {
+                        for pos in DatePositionPref::ALL {
+                            ui.selectable_value(&mut s.date_position, pos, pos.label());
+                        }
+                    });
+            });
+        });
+        row(ui, t!("Numeracja"), |ui| {
+            s.number_pad = s.number_pad.clamp(1, 3);
+            egui::ComboBox::from_id_salt("number_pad")
+                .width(200.0)
+                .selected_text(pad_label(s.number_pad))
+                .show_ui(ui, |ui| {
+                    for pad in [1u8, 2, 3] {
+                        ui.selectable_value(&mut s.number_pad, pad, pad_label(pad));
+                    }
+                });
+        });
+        row(ui, t!("Separator"), |ui| {
+            egui::ComboBox::from_id_salt("name_separator")
+                .width(180.0)
+                .selected_text(s.name_separator.label())
+                .show_ui(ui, |ui| {
+                    for sep in SeparatorPref::ALL {
+                        ui.selectable_value(&mut s.name_separator, sep, sep.label());
+                    }
+                });
+        });
+        row(ui, t!("Wielkość liter"), |ui| {
+            ui.checkbox(&mut s.name_lowercase, t!("Wszystko małymi literami (np. nazwa-marka-model-1.jpg)"));
+        });
+        row(ui, t!("Stały prefiks"), |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut s.name_prefix).hint_text(t!("np. sklep")).desired_width(170.0));
+                ui.colored_label(pal.text_dim, t!("przed nazwą (pusty = brak)"));
+            });
+        });
+        row(ui, t!("Stały sufiks"), |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut s.name_suffix).hint_text(t!("np. hd")).desired_width(170.0));
+                ui.colored_label(pal.text_dim, t!("po nazwie, przed numerem"));
+            });
+        });
+        row(ui, t!("Po zapisie"), |ui| {
+            ui.checkbox(&mut s.clear_name_after_export, t!("Wyczyść pole „Wklej nazwę” po udanym eksporcie"))
+                .on_hover_text(t!("Przydatne w parze z auto-wklejaniem ze schowka przy obróbce kolejnych produktów."));
+        });
+    });
+
+    ui.add_space(10.0);
+    let opts = s.naming_options(crate::platform::local_date());
+    let start = s.start_number.max(1) as usize;
+    let ex1 = asone_core::naming::build_filename_with("Nazwa-MARKA-Model", start, None, "jpg", &opts);
+    let ex2 = asone_core::naming::build_filename_with("Nazwa-MARKA-Model", start + 1, None, "jpg", &opts);
+    egui::Frame::new()
+        .fill(pal.field)
+        .corner_radius(egui::CornerRadius::same(pal.radius))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.label(RichText::new(t!("Podgląd nazw")).strong());
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(pal.text_dim, t!("Z nazwą:"));
+                ui.monospace(format!("{ex1},  {ex2}"));
+            });
+            if s.allow_empty_name {
+                let n1 = asone_core::naming::build_filename_with("", start, None, "jpg", &opts);
+                let n2 = asone_core::naming::build_filename_with("", start + 1, None, "jpg", &opts);
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(pal.text_dim, t!("Bez nazwy:"));
+                    ui.monospace(format!("{n1},  {n2}"));
+                });
+            }
+        });
+
+    ui.add_space(10.0);
+    if ui.button(t!("Przywróć domyślne")).clicked() {
+        s.reset_section(PrefsSection::Naming);
     }
 }
 

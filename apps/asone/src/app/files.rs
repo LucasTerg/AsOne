@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use asone_core::archive::{PdfPage, images_to_pdf, zip_files};
 use asone_core::autocrop::{DEFAULT_THRESHOLD, content_bbox};
 use asone_core::imageio::fit_within;
-use asone_core::naming::{build_filename_ver, slugify};
+use asone_core::naming::{build_archive_stem, build_filename_with};
 use egui_dock::{Node, NodeIndex, NodePath, Split, SurfaceIndex};
 
 use super::{AsOneApp, ExportJob, OpsMsg};
@@ -276,8 +276,8 @@ impl AsOneApp {
     }
 
     fn archive_name(&self, ext: &str) -> String {
-        let slug = slugify(&self.base_name);
-        format!("{}.{ext}", if slug.is_empty() { "zdjecia".to_string() } else { slug })
+        let stem = build_archive_stem(&self.base_name, "zdjecia", &self.naming_options());
+        format!("{stem}.{ext}")
     }
 
     // --- ZIP / PDF / kosz ------------------------------------------------------------------
@@ -383,8 +383,8 @@ impl AsOneApp {
             Some(t!("Trwa eksport"))
         } else if open.is_empty() {
             Some(t!("Otwórz zdjęcia w zakładkach (kliknij miniaturę)"))
-        } else if slugify(&self.base_name).is_empty() {
-            Some(t!("Wklej lub wpisz nazwę"))
+        } else if !self.settings.has_effective_name(&self.base_name) {
+            Some(t!("Wklej lub wpisz nazwę (lub włącz zapis bez nazwy w Preferencjach)"))
         } else if self.gpu.is_none() {
             Some(t!("Brak GPU (wgpu)"))
         } else if open.iter().any(|id| self.docs.get(id).is_none_or(|d| !d.is_ready())) {
@@ -404,8 +404,8 @@ impl AsOneApp {
             Some(t!("Trwa eksport"))
         } else if open.is_empty() {
             Some(t!("Otwórz zdjęcia w zakładkach (kliknij miniaturę)"))
-        } else if slugify(&self.base_name).is_empty() {
-            Some(t!("Wklej lub wpisz nazwę"))
+        } else if !self.settings.has_effective_name(&self.base_name) {
+            Some(t!("Wklej lub wpisz nazwę (lub włącz zapis bez nazwy w Preferencjach)"))
         } else if open.iter().any(|id| self.docs.get(id).is_none_or(|d| d.source.path().is_none())) {
             Some(t!("Zdjęcia muszą być plikami na dysku"))
         } else {
@@ -419,11 +419,12 @@ impl AsOneApp {
             return;
         }
         let start = self.settings.start_number.max(1) as usize;
+        let naming = self.naming_options();
         let files: Vec<(PathBuf, Option<u8>)> = open
             .iter()
             .filter_map(|id| self.docs.get(id).and_then(|d| Some((d.source.path()?.to_path_buf(), d.version))))
             .collect();
-        let plans = asone_core::rename::plan_rename(&self.base_name, start, &files);
+        let plans = asone_core::rename::plan_rename_with(&self.base_name, start, &files, &naming);
         self.dialogs.rename = Some(open.iter().copied().zip(plans).collect());
     }
 
@@ -459,6 +460,8 @@ impl AsOneApp {
         }
         let Some(gpu) = self.gpu.clone() else { return };
         let start = self.settings.start_number.max(1) as usize;
+        let naming = self.naming_options();
+        let archive_stem = build_archive_stem(&self.base_name, "zdjecia", &naming);
         let items: Vec<ExportItem> = open
             .iter()
             .enumerate()
@@ -468,7 +471,7 @@ impl AsOneApp {
                 #[cfg(target_arch = "wasm32")]
                 let _ = g;
                 Some(ExportItem {
-                    file_name: build_filename_ver(&self.base_name, start + i, doc.version, "jpg"),
+                    file_name: build_filename_with(&self.base_name, start + i, doc.version, "jpg", &naming),
                     edits: doc.edits.clone(),
                     overlay: doc.overlay_image.clone().filter(|_| doc.edits.overlay.is_some()),
                     #[cfg(not(target_arch = "wasm32"))]
@@ -505,13 +508,14 @@ impl AsOneApp {
             let _ = gpu;
             crate::export::start_export(items, settings, ctx.clone())
         };
-        self.export = Some(ExportJob { rx, total, entries: Vec::new(), out_dir });
+        self.export = Some(ExportJob { rx, total, entries: Vec::new(), out_dir, archive_stem });
     }
 
     /// „Spakuj do ZIP” z okna raportu: pliki właśnie zapisane.
     pub(super) fn zip_last_export(&mut self) {
         let Some(report) = &self.report else { return };
         let Some(dir) = report.out_dir.clone() else { return };
+        let archive_stem = report.archive_stem.clone();
         self.pending_save = report
             .entries
             .iter()
@@ -520,7 +524,7 @@ impl AsOneApp {
                 super::ReportEntry::Failed { .. } => None,
             })
             .collect();
-        let name = self.archive_name("zip");
+        let name = format!("{archive_stem}.zip");
         self.pickers.pick_save_target(SaveKind::ZipExport, name, Some(dir));
     }
 }

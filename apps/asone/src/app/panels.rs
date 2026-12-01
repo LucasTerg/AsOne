@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use asone_core::naming::slugify;
+use asone_core::naming::build_filename_with;
 use egui::{Align2, Color32, CornerRadius, RichText, Ui, vec2};
 
 use super::{AboutTab, AsOneApp, ReportEntry};
@@ -64,6 +64,23 @@ impl AsOneApp {
                         .hint_text(t!("np.: Nazwa-MARKA-Model"))
                         .desired_width(210.0),
                 );
+                // Desktop: opcjonalne auto-wklejanie ze schowka przy wejściu kursora na pole.
+                let hovered = field.hovered();
+                let window_focused = ui.input(|i| i.focused);
+                let entered = hovered && !self.name_field_hovered;
+                let refocused_over_field = hovered && window_focused && !self.window_was_focused;
+                self.name_field_hovered = hovered;
+                self.window_was_focused = window_focused;
+                if platform::CAN_HOVER_PASTE
+                    && self.settings.auto_paste_on_hover
+                    && !self.auto_paste_paused_session
+                    && !ui.input(|i| i.pointer.any_down())
+                    && !self.prefs.open
+                    && self.dialogs.paste_confirm.is_none()
+                    && (entered || refocused_over_field)
+                {
+                    self.pickers.paste_text_hover();
+                }
                 // Android: klawiatura systemowa w oknie edycji (GameActivity nie podaje tekstu do egui).
                 #[cfg(target_os = "android")]
                 if field.gained_focus() {
@@ -82,10 +99,12 @@ impl AsOneApp {
                     }
                     if ui.button(t!("Wytnij")).clicked() {
                         ui.ctx().copy_text(std::mem::take(&mut self.base_name));
+                        self.hover_ignored_clip = None;
                         ui.close();
                     }
                     if ui.button(t!("Wyczyść")).clicked() {
                         self.base_name.clear();
+                        self.hover_ignored_clip = None;
                         ui.close();
                     }
                 });
@@ -94,15 +113,31 @@ impl AsOneApp {
                 {
                     self.pickers.paste_text();
                 }
+                if platform::CAN_HOVER_PASTE
+                    && self.settings.auto_paste_on_hover
+                    && self.auto_paste_paused_session
+                    && ui
+                        .small_button("⏸")
+                        .on_hover_text(t!("Automatyczne wklejanie ze schowka wstrzymane w tej sesji – kliknij, aby wznowić"))
+                        .clicked()
+                {
+                    self.auto_paste_paused_session = false;
+                    self.hover_ignored_clip = None;
+                }
                 if !self.base_name.is_empty() && ui.small_button("×").on_hover_text(t!("Wyczyść")).clicked() {
                     self.base_name.clear();
+                    self.hover_ignored_clip = None;
                 }
                 ui.label(t!("Start nr:"));
                 ui.add(egui::DragValue::new(&mut self.settings.start_number).range(1..=99_999))
                     .on_hover_text(t!("Numer pierwszego zdjęcia w paczce"));
-                let slug = slugify(&self.base_name);
-                let first = self.settings.start_number.max(1);
-                let preview = if slug.is_empty() { "» …".to_string() } else { format!("» {slug}-{first}.jpg") };
+                let first = self.settings.start_number.max(1) as usize;
+                let preview = if self.settings.has_effective_name(&self.base_name) {
+                    let naming = self.naming_options();
+                    format!("» {}", build_filename_with(&self.base_name, first, None, "jpg", &naming))
+                } else {
+                    "» …".to_string()
+                };
                 ui.colored_label(pal.text_dim, preview);
                 ui.separator();
 
@@ -361,6 +396,71 @@ impl AsOneApp {
 
     pub(super) fn dialogs_ui(&mut self, ctx: &egui::Context) {
         let pal = theme::p();
+        if let Some(mut dlg) = self.dialogs.paste_confirm.take() {
+            let mut open = true;
+            let mut accept = false;
+            let mut reject = false;
+            let naming = self.naming_options();
+            let first = self.settings.start_number.max(1) as usize;
+            let preview_new = build_filename_with(&dlg.proposed, first, None, "jpg", &naming);
+            egui::Window::new(t!("Nowa nazwa ze schowka"))
+                .id(egui::Id::new("asone_paste_confirm"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .movable(true)
+                .default_width(440.0)
+                .default_pos(ctx.content_rect().center() - vec2(220.0, 120.0))
+                .show(ctx, |ui| {
+                    ui.label(t!("W polu jest już wpisana nazwa. Wprowadzić nową nazwę ze schowka?"));
+                    ui.add_space(6.0);
+                    egui::Grid::new("paste_confirm_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
+                        ui.colored_label(pal.text_dim, t!("Obecna:"));
+                        ui.label(&self.base_name);
+                        ui.end_row();
+                        ui.colored_label(pal.text_dim, t!("Nowa:"));
+                        let edit = ui.add(egui::TextEdit::singleline(&mut dlg.proposed).desired_width(320.0));
+                        if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            accept = true;
+                        }
+                        ui.end_row();
+                        ui.colored_label(pal.text_dim, t!("Plik #1:"));
+                        ui.colored_label(pal.accent, RichText::new(&preview_new).monospace());
+                        ui.end_row();
+                    });
+                    ui.add_space(6.0);
+                    ui.checkbox(&mut dlg.pause_session, t!("Nie wklejaj już nazwy automatycznie w tej sesji"));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let can_accept = !dlg.proposed.trim().is_empty();
+                        let ok = egui::Button::new(RichText::new(t!("Wprowadź nową nazwę")).color(pal.on_accent)).fill(pal.accent);
+                        if ui.add_enabled(can_accept, ok).clicked() {
+                            accept = true;
+                        }
+                        if ui.button(t!("Zostaw obecną")).clicked() {
+                            reject = true;
+                        }
+                    });
+                });
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                reject = true;
+            }
+            if accept && !dlg.proposed.trim().is_empty() {
+                if dlg.pause_session {
+                    self.auto_paste_paused_session = true;
+                }
+                self.base_name = dlg.proposed.trim().to_string();
+                self.hover_ignored_clip = None;
+            } else if reject || !open {
+                if dlg.pause_session {
+                    self.auto_paste_paused_session = true;
+                }
+                self.hover_ignored_clip = Some(dlg.source_clip);
+            } else {
+                self.dialogs.paste_confirm = Some(dlg);
+            }
+        }
+
         if let Some(ids) = self.dialogs.delete.clone() {
             let mut open = true;
             let mut choice = None;
