@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::naming::build_filename_ver;
+use crate::naming::{NamingOptions, build_filename_with};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenamePlan {
@@ -25,12 +25,22 @@ impl RenamePlan {
 
 /// Plan dla plików w podanej kolejności, numerowanych od `start`; `files` = (ścieżka, dopisek wersji).
 pub fn plan_rename(base_name: &str, start: usize, files: &[(PathBuf, Option<u8>)]) -> Vec<RenamePlan> {
+    plan_rename_with(base_name, start, files, &NamingOptions::default())
+}
+
+/// Jak [`plan_rename`], z pełnymi opcjami formatowania nazw (data, zera wiodące, separator itd.).
+pub fn plan_rename_with(
+    base_name: &str,
+    start: usize,
+    files: &[(PathBuf, Option<u8>)],
+    opts: &NamingOptions,
+) -> Vec<RenamePlan> {
     files
         .iter()
         .enumerate()
         .map(|(i, (from, version))| {
             let ext = from.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "jpg".into());
-            let name = build_filename_ver(base_name, start + i, *version, &ext);
+            let name = build_filename_with(base_name, start + i, *version, &ext, opts);
             RenamePlan { from: from.clone(), to: from.with_file_name(name) }
         })
         .collect()

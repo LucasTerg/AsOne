@@ -222,6 +222,9 @@ fn menu_contents(index: usize, ui: &mut Ui, settings: &Settings, state: MenuStat
                 if item(ui, t!("Eksport i limity…"), "") {
                     out.push(MenuAction::Preferences(PrefsSection::Export));
                 }
+                if item(ui, t!("Nazwy i schowek…"), "") {
+                    out.push(MenuAction::Preferences(PrefsSection::Naming));
+                }
                 if item(ui, t!("Usuwanie tła (AI)…"), "") {
                     out.push(MenuAction::Preferences(PrefsSection::Ai));
                 }

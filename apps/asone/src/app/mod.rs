@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use asone_core::naming::{build_filename_ver, slugify};
+use asone_core::naming::{NamingOptions, build_filename_with};
 use crossbeam_channel::{Receiver, Sender};
 use egui::{Key, Ui};
 use egui_dock::{DockArea, DockState};
@@ -39,12 +39,14 @@ pub(crate) struct ExportJob {
     total: usize,
     entries: Vec<ReportEntry>,
     out_dir: Option<PathBuf>,
+    archive_stem: String,
 }
 
 pub(crate) struct ExportReport {
     entries: Vec<ReportEntry>,
     elapsed: Duration,
     out_dir: Option<PathBuf>,
+    archive_stem: String,
 }
 
 /// Wyniki operacji w tle (auto-kadr, ZIP, PDF).
@@ -69,15 +71,62 @@ pub enum AboutTab {
     Models,
 }
 
+/// Propozycja nowej nazwy ze schowka, gdy w polu „Wklej nazwę” jest już inny tekst.
+#[derive(Clone, Debug)]
+pub(crate) struct PasteConfirm {
+    /// Oryginalny oczyszczony tekst ze schowka (do zapamiętania po kliknięciu „Zostaw obecną”).
+    pub source_clip: String,
+    /// Proponowana nowa nazwa (edytowalna w oknie potwierdzenia).
+    pub proposed: String,
+    /// Checkbox „Nie wklejaj już nazwy automatycznie w tej sesji”.
+    pub pause_session: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Dialogs {
     delete: Option<Vec<DocId>>,
     clear_list: bool,
     /// „Zmień tylko nazwę”: podgląd zmian do potwierdzenia.
     rename: Option<Vec<(DocId, asone_core::rename::RenamePlan)>>,
+    /// Auto-wklejanie ze schowka przy istniejącej nazwie w polu.
+    paste_confirm: Option<PasteConfirm>,
     about: bool,
     about_tab: AboutTab,
     shortcuts: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HoverPasteDecision {
+    Ignore,
+    PasteDirectly(String),
+    AskConfirm(String),
+}
+
+fn normalize_clipboard_name(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn decide_hover_paste(
+    current_name: &str,
+    raw_clipboard: &str,
+    ignored_clip: Option<&str>,
+    paused_session: bool,
+) -> HoverPasteDecision {
+    if paused_session {
+        return HoverPasteDecision::Ignore;
+    }
+    let clip = normalize_clipboard_name(raw_clipboard);
+    if clip.is_empty() {
+        return HoverPasteDecision::Ignore;
+    }
+    let current = normalize_clipboard_name(current_name);
+    if current.is_empty() {
+        return HoverPasteDecision::PasteDirectly(clip);
+    }
+    if current == clip || ignored_clip == Some(clip.as_str()) {
+        return HoverPasteDecision::Ignore;
+    }
+    HoverPasteDecision::AskConfirm(clip)
 }
 
 pub struct AsOneApp {
@@ -99,6 +148,11 @@ pub struct AsOneApp {
 
     base_name: String,
     out_dir: Option<PathBuf>,
+    /// Wykrywanie wejścia kursora nad pole „Wklej nazwę” i stan sesji auto-wklejania.
+    name_field_hovered: bool,
+    window_was_focused: bool,
+    auto_paste_paused_session: bool,
+    hover_ignored_clip: Option<String>,
 
     tool: Tool,
     brush: BrushSettings,
@@ -268,6 +322,10 @@ impl AsOneApp {
             prefs: PrefsDialog::default(),
             base_name: String::new(),
             out_dir: cfg!(target_os = "android").then(|| PathBuf::from(platform::ANDROID_DEFAULT_OUTPUT)),
+            name_field_hovered: false,
+            window_was_focused: false,
+            auto_paste_paused_session: false,
+            hover_ignored_clip: None,
             tool: Tool::Move,
             brush: BrushSettings::default(),
             inspection: false,
@@ -339,7 +397,7 @@ impl AsOneApp {
                     let picked = std::mem::take(&mut self.android_picked);
                     self.pickers.inject(PickerEvent::Files(picked, failed));
                 }
-                Event::Clipboard(text) => self.pickers.inject(PickerEvent::Pasted(text)),
+                Event::Clipboard(text) => self.pickers.inject(PickerEvent::Pasted { text, auto: false }),
                 Event::Text(text) => match self.text_target {
                     platform::TextTarget::Name => self.base_name = text.trim().to_string(),
                     platform::TextTarget::AiPrompt => self.ai_prompt = text.trim().to_string(),
@@ -380,16 +438,49 @@ impl AsOneApp {
         }
     }
 
+    pub(super) fn naming_options(&self) -> NamingOptions {
+        self.settings.naming_options(platform::local_date())
+    }
+
     fn numbering(&self, open: &[DocId]) -> HashMap<DocId, (usize, Option<String>)> {
-        let has_name = !slugify(&self.base_name).is_empty();
+        let has_name = self.settings.has_effective_name(&self.base_name);
+        let naming = self.naming_options();
         let start = self.settings.start_number.max(1) as usize;
         open.iter()
             .enumerate()
             .map(|(i, id)| {
                 let version = self.docs.get(id).and_then(|d| d.version);
-                (*id, (start + i, has_name.then(|| build_filename_ver(&self.base_name, start + i, version, "jpg"))))
+                (*id, (start + i, has_name.then(|| build_filename_with(&self.base_name, start + i, version, "jpg", &naming))))
             })
             .collect()
+    }
+
+    fn handle_pasted_text(&mut self, text: String, auto: bool) {
+        if !auto {
+            let line = normalize_clipboard_name(&text);
+            if line.is_empty() {
+                self.toast(t!("Schowek jest pusty"), true);
+            } else {
+                self.base_name = line;
+                self.hover_ignored_clip = None;
+                self.dialogs.paste_confirm = None;
+            }
+            return;
+        }
+        if !self.settings.auto_paste_on_hover || self.dialogs.paste_confirm.is_some() {
+            return;
+        }
+        match decide_hover_paste(&self.base_name, &text, self.hover_ignored_clip.as_deref(), self.auto_paste_paused_session) {
+            HoverPasteDecision::Ignore => {}
+            HoverPasteDecision::PasteDirectly(line) => {
+                self.base_name = line;
+                self.hover_ignored_clip = None;
+                self.toast(t!("Wklejono nazwę ze schowka"), false);
+            }
+            HoverPasteDecision::AskConfirm(line) => {
+                self.dialogs.paste_confirm = Some(PasteConfirm { source_clip: line.clone(), proposed: line, pause_session: false });
+            }
+        }
     }
 
     /// Lista i zakładki mają jedną kolejność.
@@ -588,14 +679,7 @@ impl AsOneApp {
                     }
                     Err(e) => self.toast(e, true),
                 },
-                PickerEvent::Pasted(text) => {
-                    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                    if line.is_empty() {
-                        self.toast(t!("Schowek jest pusty"), true);
-                    } else {
-                        self.base_name = line;
-                    }
-                }
+                PickerEvent::Pasted { text, auto } => self.handle_pasted_text(text, auto),
                 PickerEvent::SaveTarget(kind, path) => self.save_archive(kind, path),
                 PickerEvent::ModelFile(path) => self.prefs.set_model_path(path),
             }
@@ -657,7 +741,18 @@ impl AsOneApp {
             if let Some(elapsed) = finished
                 && let Some(job) = self.export.take()
             {
-                self.report = Some(ExportReport { entries: job.entries, elapsed, out_dir: job.out_dir });
+                let any_saved = job.entries.iter().any(|e| matches!(e, ReportEntry::Saved { .. }));
+                let all_ok = job.entries.iter().all(|e| matches!(e, ReportEntry::Saved { .. }));
+                if self.settings.clear_name_after_export && any_saved && all_ok {
+                    self.base_name.clear();
+                    self.hover_ignored_clip = None;
+                }
+                self.report = Some(ExportReport {
+                    entries: job.entries,
+                    elapsed,
+                    out_dir: job.out_dir,
+                    archive_stem: job.archive_stem,
+                });
             }
         }
     }
@@ -1069,10 +1164,19 @@ impl AsOneApp {
         self.report_window(&ctx);
         self.dialogs_ui(&ctx);
         let view = self.ai_download.as_ref().map(|d| DownloadView { model: d.model, done: d.done, total: d.total });
-        let prefs = self.prefs.show(&ctx, view.as_ref());
+        let prefs = self.prefs.show(&ctx, view.as_ref(), self.auto_paste_paused_session);
+        if prefs.resume_hover_paste {
+            self.auto_paste_paused_session = false;
+            self.hover_ignored_clip = None;
+        }
         if let Some(new) = prefs.apply {
+            let enabled_hover = !self.settings.auto_paste_on_hover && new.auto_paste_on_hover;
             self.settings = new;
             crate::i18n::set_language(self.settings.language);
+            if enabled_hover {
+                self.auto_paste_paused_session = false;
+                self.hover_ignored_clip = None;
+            }
             self.apply_view_settings(&ctx);
         }
         if let Some(target) = prefs.pick_model {
@@ -1164,5 +1268,41 @@ impl eframe::App for AsOneApp {
         } else {
             self.draw(ui);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decyzje_auto_wklejania_po_najechaniu() {
+        // Puste pole → wkleja od razu i czyści białe znaki.
+        assert_eq!(
+            decide_hover_paste("", "  123-Marka\nModel  ", None, false),
+            HoverPasteDecision::PasteDirectly("123-Marka Model".into())
+        );
+        // Pusty schowek → cisza.
+        assert_eq!(decide_hover_paste("", "  \n\t ", None, false), HoverPasteDecision::Ignore);
+        // Ta sama nazwa co już wpisana → cisza.
+        assert_eq!(decide_hover_paste("123-Marka Model", "123-Marka  Model", None, false), HoverPasteDecision::Ignore);
+        // Inna nazwa w schowku → pytanie użytkownika.
+        assert_eq!(
+            decide_hover_paste("Stara nazwa", "Nowa nazwa", None, false),
+            HoverPasteDecision::AskConfirm("Nowa nazwa".into())
+        );
+        // Odrzucony już wcześniej ten sam schowek → nie pyta ponownie.
+        assert_eq!(
+            decide_hover_paste("Stara nazwa", "Nowa nazwa", Some("Nowa nazwa"), false),
+            HoverPasteDecision::Ignore
+        );
+        // Nowy tekst w schowku po wcześniejszym odrzuceniu → znów pyta.
+        assert_eq!(
+            decide_hover_paste("Stara nazwa", "Inna nazwa", Some("Nowa nazwa"), false),
+            HoverPasteDecision::AskConfirm("Inna nazwa".into())
+        );
+        // Wstrzymane w tej sesji → zawsze cisza.
+        assert_eq!(decide_hover_paste("", "123-Marka", None, true), HoverPasteDecision::Ignore);
+        assert_eq!(decide_hover_paste("Stara", "Nowa", None, true), HoverPasteDecision::Ignore);
     }
 }

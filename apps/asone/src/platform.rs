@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use crossbeam_channel::{Receiver, Sender};
 use image::RgbaImage;
@@ -203,6 +204,9 @@ pub const ANDROID_DEFAULT_OUTPUT: &str = "/storage/emulated/0/Pictures/AsOne";
 pub const FILE_OPS: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
 /// Czy można odczytać schowek przyciskiem „Wklej”.
 pub const CAN_PASTE: bool = true;
+/// Czy platforma obsługuje cichy odczyt schowka przy najechaniu kursorem na pole nazwy (desktop).
+/// W przeglądarce wymaga gestu kliknięcia, a na Androidzie brak kursora i system wyświetla toast.
+pub const CAN_HOVER_PASTE: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
 /// „Wklej smartfon” ze schowka (obraz albo skopiowany plik) – desktop.
 pub const CAN_PASTE_IMAGE: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
 /// „Wklej smartfon z pliku…” – desktop i przeglądarka.
@@ -220,8 +224,8 @@ pub enum PickerEvent {
     /// Wybrane / upuszczone obrazy i liczba pominiętych (nieobsługiwanych) plików.
     Files(Vec<ImageSource>, usize),
     OutputFolder(PathBuf),
-    /// Tekst ze schowka (przycisk „Wklej”).
-    Pasted(String),
+    /// Tekst ze schowka (`auto = true` dla automatycznego odczytu po najechaniu na pole).
+    Pasted { text: String, auto: bool },
     /// Plik modelu AI wybrany w Preferencjach.
     ModelFile(PathBuf),
     SaveTarget(SaveKind, PathBuf),
@@ -234,12 +238,14 @@ pub struct Pickers {
     tx: Sender<PickerEvent>,
     pub rx: Receiver<PickerEvent>,
     ctx: egui::Context,
+    #[cfg_attr(any(target_os = "android", target_arch = "wasm32"), allow(dead_code))]
+    hover_inflight: Arc<AtomicBool>,
 }
 
 impl Pickers {
     pub fn new(ctx: egui::Context) -> Self {
         let (tx, rx) = crossbeam_channel::unbounded();
-        Self { tx, rx, ctx }
+        Self { tx, rx, ctx, hover_inflight: Arc::new(AtomicBool::new(false)) }
     }
 
     /// Zdarzenie z innego źródła (Android: powłoka Kotlin) – obsłużone jak wynik okna.
@@ -384,7 +390,7 @@ impl Pickers {
             let text = arboard::Clipboard::new().and_then(|mut c| c.get_text());
             match text {
                 Ok(t) => {
-                    let _ = self.tx.send(PickerEvent::Pasted(t));
+                    let _ = self.tx.send(PickerEvent::Pasted { text: t, auto: false });
                 }
                 Err(e) => eprintln!("asone: schowek: {e}"),
             }
@@ -397,9 +403,29 @@ impl Pickers {
                 let promise = window.navigator().clipboard().read_text();
                 if let Ok(v) = wasm_bindgen_futures::JsFuture::from(promise).await {
                     if let Some(t) = v.as_string() {
-                        let _ = tx.send(PickerEvent::Pasted(t));
+                        let _ = tx.send(PickerEvent::Pasted { text: t, auto: false });
                         ctx.request_repaint();
                     }
+                }
+            });
+        }
+    }
+
+    /// Cichy odczyt tekstu ze schowka w tle (po najechaniu kursorem na pole nazwy; tylko desktop).
+    pub fn paste_text_hover(&self) {
+        #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+        {
+            use std::sync::atomic::Ordering;
+            if self.hover_inflight.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let (tx, ctx, inflight) = (self.tx.clone(), self.ctx.clone(), self.hover_inflight.clone());
+            spawn_detached("clipboard-hover", move || {
+                let text = arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok();
+                inflight.store(false, Ordering::Release);
+                if let Some(text) = text {
+                    let _ = tx.send(PickerEvent::Pasted { text, auto: true });
+                    ctx.request_repaint();
                 }
             });
         }
@@ -751,5 +777,96 @@ pub fn open_url(url: &str) {
         if let Some(win) = web_sys::window() {
             let _ = win.open_with_url_and_target(url, "_blank");
         }
+    }
+}
+
+/// Bieżąca data lokalna (do automatycznego dopisywania w nazwach plików) bez ciężkich zależności.
+pub fn local_date() -> asone_core::naming::Date {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let d = js_sys::Date::new_0();
+        return asone_core::naming::Date {
+            year: d.get_full_year() as i32,
+            month: (d.get_month() + 1) as u8,
+            day: d.get_date() as u8,
+        };
+    }
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    {
+        #[repr(C)]
+        struct Tm {
+            sec: std::ffi::c_int,
+            min: std::ffi::c_int,
+            hour: std::ffi::c_int,
+            mday: std::ffi::c_int,
+            mon: std::ffi::c_int,
+            year: std::ffi::c_int,
+            wday: std::ffi::c_int,
+            yday: std::ffi::c_int,
+            isdst: std::ffi::c_int,
+            // Zapas na pola rozszerzeń (tm_gmtoff, tm_zone na glibc/BSD/macOS/bionic).
+            _extra: [usize; 4],
+        }
+        unsafe extern "C" {
+            fn time(tloc: *mut i64) -> i64;
+            fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+        }
+        // SAFETY: `time` i `localtime_r` to standardowe funkcje POSIX; struktura `Tm`
+        // odpowiada początkowi `struct tm` z zapasem na rozszerzenia platformowe.
+        unsafe {
+            let now = time(std::ptr::null_mut());
+            let mut tm = std::mem::zeroed::<Tm>();
+            if !localtime_r(&now, &mut tm).is_null() && (0..=11).contains(&tm.mon) && (1..=31).contains(&tm.mday) {
+                return asone_core::naming::Date {
+                    year: tm.year + 1900,
+                    month: (tm.mon + 1) as u8,
+                    day: tm.mday as u8,
+                };
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTimeWin {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            millis: u16,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLocalTime(lp: *mut SystemTimeWin);
+        }
+        let mut st = SystemTimeWin { year: 0, month: 0, day_of_week: 0, day: 0, hour: 0, minute: 0, second: 0, millis: 0 };
+        // SAFETY: `GetLocalTime` wypełnia przekazaną strukturę `SYSTEMTIME`.
+        unsafe { GetLocalTime(&mut st) };
+        if (1..=12).contains(&st.month) && (1..=31).contains(&st.day) {
+            return asone_core::naming::Date { year: i32::from(st.year), month: st.month as u8, day: st.day as u8 };
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        asone_core::naming::Date::from_unix_days(secs.div_euclid(86_400))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lokalna_data_jest_poprawna() {
+        let d = local_date();
+        assert!(d.year >= 2024 && d.year <= 2100, "rok: {}", d.year);
+        assert!((1..=12).contains(&d.month), "miesiąc: {}", d.month);
+        assert!((1..=31).contains(&d.day), "dzień: {}", d.day);
     }
 }

@@ -1,6 +1,7 @@
 //! Ustawienia zapamiętywane między uruchomieniami (Ustawienia › Preferencje).
 
 use asone_core::finish::{ExportLimits, MIB};
+use asone_core::naming::{Date, DateFormat, DatePosition, NamingOptions, Separator, slugify};
 use serde::{Deserialize, Serialize};
 
 use crate::theme::{Appearance, ThemeKind};
@@ -289,6 +290,96 @@ impl AiModel {
     }
 }
 
+/// Format daty dopisywanej automatycznie do nazwy pliku.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DateFormatPref {
+    /// `2026-12-01`
+    #[default]
+    YmdDash,
+    /// `20261201`
+    YmdCompact,
+    /// `01-12-2026`
+    DmyDash,
+}
+
+impl DateFormatPref {
+    pub const ALL: [DateFormatPref; 3] = [DateFormatPref::YmdDash, DateFormatPref::YmdCompact, DateFormatPref::DmyDash];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DateFormatPref::YmdDash => t!("RRRR-MM-DD (2026-12-01)"),
+            DateFormatPref::YmdCompact => t!("RRRRMMDD (20261201)"),
+            DateFormatPref::DmyDash => t!("DD-MM-RRRR (01-12-2026)"),
+        }
+    }
+
+    pub fn to_core(self) -> DateFormat {
+        match self {
+            DateFormatPref::YmdDash => DateFormat::YmdDash,
+            DateFormatPref::YmdCompact => DateFormat::YmdCompact,
+            DateFormatPref::DmyDash => DateFormat::DmyDash,
+        }
+    }
+}
+
+/// Miejsce dopisywania daty w nazwie pliku.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DatePositionPref {
+    /// Na początku: `2026-12-01-marka-model-1.jpg`.
+    #[default]
+    Prefix,
+    /// Po nazwie, przed numerem: `marka-model-2026-12-01-1.jpg`.
+    BeforeNumber,
+    /// Na końcu (po numerze): `marka-model-1-2026-12-01.jpg`.
+    Suffix,
+}
+
+impl DatePositionPref {
+    pub const ALL: [DatePositionPref; 3] = [DatePositionPref::Prefix, DatePositionPref::BeforeNumber, DatePositionPref::Suffix];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DatePositionPref::Prefix => t!("Przed nazwą (2026-12-01-nazwa-1)"),
+            DatePositionPref::BeforeNumber => t!("Przed numerem (nazwa-2026-12-01-1)"),
+            DatePositionPref::Suffix => t!("Na końcu (nazwa-1-2026-12-01)"),
+        }
+    }
+
+    pub fn to_core(self) -> DatePosition {
+        match self {
+            DatePositionPref::Prefix => DatePosition::Prefix,
+            DatePositionPref::BeforeNumber => DatePosition::BeforeNumber,
+            DatePositionPref::Suffix => DatePosition::Suffix,
+        }
+    }
+}
+
+/// Separator słów w nazwie pliku.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SeparatorPref {
+    #[default]
+    Dash,
+    Underscore,
+}
+
+impl SeparatorPref {
+    pub const ALL: [SeparatorPref; 2] = [SeparatorPref::Dash, SeparatorPref::Underscore];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SeparatorPref::Dash => t!("Myślnik (-)"),
+            SeparatorPref::Underscore => t!("Podkreślnik (_)"),
+        }
+    }
+
+    pub fn to_core(self) -> Separator {
+        match self {
+            SeparatorPref::Dash => Separator::Dash,
+            SeparatorPref::Underscore => Separator::Underscore,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -376,6 +467,28 @@ pub struct Settings {
     pub min_side: u32,
     /// Przy zmniejszaniu dużych zdjęć ramka / marginesy do 100 px zostają w pełnych pikselach.
     pub keep_frame: bool,
+
+    // --- Nazwy i schowek (wszystkie domyślnie wyłączone = dotychczasowe zachowanie) ---
+    /// Automatyczne wklejanie ze schowka po najechaniu kursorem na pole „Wklej nazwę” (desktop).
+    pub auto_paste_on_hover: bool,
+    /// Zezwól na zapis i zmianę nazw bez wpisywania nazwy (sama numeracja: 1.jpg, 2.jpg, 3.jpg…).
+    pub allow_empty_name: bool,
+    /// Dopisuj automatycznie bieżącą datę do nazw plików.
+    pub append_date: bool,
+    pub date_format: DateFormatPref,
+    pub date_position: DatePositionPref,
+    /// Liczba cyfr numeracji: 1 = bez zer (1, 2), 2 = 01, 02, 3 = 001, 002.
+    pub number_pad: u8,
+    /// Zamieniaj wszystkie litery w nazwie pliku na małe.
+    pub name_lowercase: bool,
+    /// Separator słów w nazwie pliku (`-` lub `_`).
+    pub name_separator: SeparatorPref,
+    /// Stały prefiks przed nazwą (pusty = brak).
+    pub name_prefix: String,
+    /// Stały sufiks po nazwie, przed numerem (pusty = brak).
+    pub name_suffix: String,
+    /// Wyczyść pole nazwy po udanym eksporcie (wygodne przy seryjnej obróbce kolejnych produktów).
+    pub clear_name_after_export: bool,
 }
 
 impl Default for Settings {
@@ -426,6 +539,17 @@ impl Default for Settings {
             min_quality: 65,
             min_side: 500,
             keep_frame: true,
+            auto_paste_on_hover: false,
+            allow_empty_name: false,
+            append_date: false,
+            date_format: DateFormatPref::YmdDash,
+            date_position: DatePositionPref::Prefix,
+            number_pad: 1,
+            name_lowercase: false,
+            name_separator: SeparatorPref::Dash,
+            name_prefix: String::new(),
+            name_suffix: String::new(),
+            clear_name_after_export: false,
         }
     }
 }
@@ -632,6 +756,23 @@ impl Settings {
         };
     }
 
+    /// Opcje formatowania nazw plików wynikowych dla rdzenia (`asone_core::naming`).
+    pub fn naming_options(&self, today: Date) -> NamingOptions {
+        NamingOptions {
+            separator: self.name_separator.to_core(),
+            lowercase: self.name_lowercase,
+            zero_pad: self.number_pad.clamp(1, 3),
+            prefix: self.name_prefix.clone(),
+            suffix: self.name_suffix.clone(),
+            date: self.append_date.then_some((today, self.date_format.to_core(), self.date_position.to_core())),
+        }
+    }
+
+    /// Czy wolno zapisać / zmienić nazwy dla podanej nazwy bazowej (`allow_empty_name` znosi wymóg).
+    pub fn has_effective_name(&self, raw: &str) -> bool {
+        self.allow_empty_name || !slugify(raw).is_empty()
+    }
+
     /// Przywraca domyślne wartości jednej sekcji Preferencji.
     pub fn reset_section(&mut self, section: PrefsSection) {
         let d = Settings::default();
@@ -685,6 +826,19 @@ impl Settings {
                 self.keep_frame = d.keep_frame;
                 self.out_subfolder = d.out_subfolder;
             }
+            PrefsSection::Naming => {
+                self.auto_paste_on_hover = d.auto_paste_on_hover;
+                self.allow_empty_name = d.allow_empty_name;
+                self.append_date = d.append_date;
+                self.date_format = d.date_format;
+                self.date_position = d.date_position;
+                self.number_pad = d.number_pad;
+                self.name_lowercase = d.name_lowercase;
+                self.name_separator = d.name_separator;
+                self.name_prefix = d.name_prefix;
+                self.name_suffix = d.name_suffix;
+                self.clear_name_after_export = d.clear_name_after_export;
+            }
         }
     }
 }
@@ -694,6 +848,7 @@ pub enum PrefsSection {
     #[default]
     Interface,
     Export,
+    Naming,
     Ai,
     Retouch,
     Upscale,
@@ -764,6 +919,31 @@ mod tests {
         let s: Settings = serde_json_like("{\"quality\":77}");
         assert_eq!(s.quality, 77);
         assert_eq!(s.max_width, 3000);
+        assert!(!s.auto_paste_on_hover);
+        assert!(!s.allow_empty_name);
+        assert!(!s.append_date);
+        assert_eq!(s.number_pad, 1);
+        assert!(!s.name_lowercase);
+        assert!(!s.clear_name_after_export);
+    }
+
+    #[test]
+    fn domyslne_nazewnictwo_i_reset() {
+        let mut s = Settings::default();
+        assert!(!s.has_effective_name(""));
+        assert!(s.has_effective_name("123-marka"));
+
+        s.auto_paste_on_hover = true;
+        s.allow_empty_name = true;
+        s.append_date = true;
+        s.number_pad = 3;
+        s.name_lowercase = true;
+        s.name_prefix = "sklep".into();
+        s.clear_name_after_export = true;
+        assert!(s.has_effective_name(""));
+
+        s.reset_section(PrefsSection::Naming);
+        assert_eq!(s, Settings::default());
     }
 
     fn serde_json_like(text: &str) -> Settings {
