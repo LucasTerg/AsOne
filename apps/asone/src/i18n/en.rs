@@ -629,6 +629,8 @@ pub static EN: &[(&str, &str)] = &[
     // Nazwy i schowek
     ("Nazwy i schowek…", "Naming & clipboard…"),
     ("Nazwy i schowek", "Naming & clipboard"),
+    ("Nazwy plików…", "Filenames…"),
+    ("Nazwy plików", "Filenames"),
     ("RRRR-MM-DD (2026-12-01)", "YYYY-MM-DD (2026-12-01)"),
     ("RRRRMMDD (20261201)", "YYYYMMDD (20261201)"),
     ("DD-MM-RRRR (01-12-2026)", "DD-MM-YYYY (01-12-2026)"),
@@ -645,8 +647,7 @@ pub static EN: &[(&str, &str)] = &[
     ("Auto-wklejanie", "Auto-paste"),
     ("Wczytuj nazwę ze schowka po najechaniu na pole", "Load name from clipboard when hovering over the field"),
     ("Gdy pole „Wklej nazwę” jest puste – wklei od razu. Gdy coś już wpisano – zapyta, czy wprowadzić nową nazwę (z opcją wyłączenia na tę sesję).", "When the “Paste name” field is empty, it pastes right away. When a name is already entered, it asks whether to use the new name (with an option to pause for this session)."),
-    ("W przeglądarce odczyt schowka bez kliknięcia jest zablokowany – użyj przycisku „Wklej”.", "In the browser, reading the clipboard without a click is blocked – use the “Paste” button."),
-    ("Na Androidzie brak najechania kursorem – użyj przycisku „Wklej”.", "Android has no hover pointer – use the “Paste” button."),
+    ("W przeglądarce wymaga zezwolenia na odczyt schowka (działa w Chrome/Edge; Firefox i Safari wymagają kliknięcia „Wklej”).", "In the browser this requires clipboard-read permission (works in Chrome/Edge; Firefox and Safari require clicking “Paste”)."),
     ("Wstrzymano na resztę bieżącej sesji.", "Paused for the rest of this session."),
     ("Wznów teraz", "Resume now"),
     ("Nazewnictwo przy zapisie", "File naming on save"),

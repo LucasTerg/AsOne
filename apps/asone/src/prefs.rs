@@ -118,10 +118,11 @@ impl PrefsDialog {
                 // Lewa kolumna: kategorie preferencji
                 egui::Panel::left("prefs_sections").exact_size(176.0).resizable(false).frame(egui::Frame::NONE).show(ui, |ui| {
                     ui.add_space(4.0);
+                    let naming_label = if crate::platform::CAN_HOVER_PASTE { t!("Nazwy i schowek") } else { t!("Nazwy plików") };
                     for (section, label) in [
                         (PrefsSection::Interface, t!("Interfejs")),
                         (PrefsSection::Export, t!("Eksport i limity")),
-                        (PrefsSection::Naming, t!("Nazwy i schowek")),
+                        (PrefsSection::Naming, naming_label),
                         (PrefsSection::Ai, t!("Usuwanie tła (AI)")),
                         (PrefsSection::Retouch, t!("Retusz (LaMa)")),
                         (PrefsSection::Upscale, t!("Powiększanie (waifu2x)")),
@@ -353,23 +354,21 @@ fn pad_label(pad: u8) -> &'static str {
 
 fn naming_page(ui: &mut Ui, s: &mut Settings, hover_paste_paused: bool, result: &mut PrefsResult) {
     let pal = theme::p();
-    ui.heading(t!("Nazwy i schowek"));
+    let title = if crate::platform::CAN_HOVER_PASTE { t!("Nazwy i schowek") } else { t!("Nazwy plików") };
+    ui.heading(title);
     ui.colored_label(
         pal.text_dim,
         t!("Domyślnie wszystkie opcje poniżej są wyłączone (AsOne działa bez zmian). Włącz wybrane reguły poniżej."),
     );
     ui.add_space(8.0);
 
-    ui.label(RichText::new(t!("Schowek")).strong());
-    ui.add_space(4.0);
-    egui::Grid::new("prefs_clipboard").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
-        row(ui, t!("Auto-wklejanie"), |ui| {
-            ui.vertical(|ui| {
-                ui.add_enabled(
-                    crate::platform::CAN_HOVER_PASTE,
-                    egui::Checkbox::new(&mut s.auto_paste_on_hover, t!("Wczytuj nazwę ze schowka po najechaniu na pole")),
-                );
-                if crate::platform::CAN_HOVER_PASTE {
+    if crate::platform::CAN_HOVER_PASTE {
+        ui.label(RichText::new(t!("Schowek")).strong());
+        ui.add_space(4.0);
+        egui::Grid::new("prefs_clipboard").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
+            row(ui, t!("Auto-wklejanie"), |ui| {
+                ui.vertical(|ui| {
+                    ui.checkbox(&mut s.auto_paste_on_hover, t!("Wczytuj nazwę ze schowka po najechaniu na pole"));
                     ui.colored_label(
                         pal.text_dim,
                         t!(
@@ -377,32 +376,28 @@ fn naming_page(ui: &mut Ui, s: &mut Settings, hover_paste_paused: bool, result: 
                              zapyta, czy wprowadzić nową nazwę (z opcją wyłączenia na tę sesję)."
                         ),
                     );
-                } else if cfg!(target_arch = "wasm32") {
-                    ui.colored_label(
-                        pal.warning,
-                        t!("W przeglądarce odczyt schowka bez kliknięcia jest zablokowany – użyj przycisku „Wklej”."),
-                    );
-                } else {
-                    ui.colored_label(
-                        pal.warning,
-                        t!("Na Androidzie brak najechania kursorem – użyj przycisku „Wklej”."),
-                    );
-                }
-                if hover_paste_paused && s.auto_paste_on_hover && crate::platform::CAN_HOVER_PASTE {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(pal.warning, t!("Wstrzymano na resztę bieżącej sesji."));
-                        if ui.small_button(t!("Wznów teraz")).clicked() {
-                            result.resume_hover_paste = true;
-                        }
-                    });
-                }
+                    if cfg!(target_arch = "wasm32") {
+                        ui.colored_label(
+                            pal.text_dim,
+                            t!("W przeglądarce wymaga zezwolenia na odczyt schowka (działa w Chrome/Edge; Firefox i Safari wymagają kliknięcia „Wklej”)."),
+                        );
+                    }
+                    if hover_paste_paused && s.auto_paste_on_hover {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(pal.warning, t!("Wstrzymano na resztę bieżącej sesji."));
+                            if ui.small_button(t!("Wznów teraz")).clicked() {
+                                result.resume_hover_paste = true;
+                            }
+                        });
+                    }
+                });
             });
         });
-    });
 
-    ui.add_space(10.0);
-    ui.separator();
-    ui.add_space(6.0);
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(6.0);
+    }
     ui.label(RichText::new(t!("Nazewnictwo przy zapisie")).strong());
     ui.add_space(4.0);
     egui::Grid::new("prefs_naming").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
