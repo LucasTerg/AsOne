@@ -687,4 +687,9 @@ pub static EN: &[(&str, &str)] = &[
     ("Nie wklejaj już nazwy automatycznie w tej sesji", "Don't auto-paste names anymore in this session"),
     ("Wprowadź nową nazwę", "Use new name"),
     ("Zostaw obecną", "Keep current"),
+    // Akceleracja GPU modeli lokalnych ONNX
+    ("Obliczenia", "Compute"),
+    ("Akceleracja GPU (DirectML / CoreML)", "GPU acceleration (DirectML / CoreML)"),
+    ("Wspólne dla RMBG, LaMa i waifu2x; w razie błędu sterownika lub braku pamięci automatycznie wraca na procesor (CPU).", "Shared across RMBG, LaMa and waifu2x; automatically falls back to CPU on driver error or insufficient memory."),
+    ("Dostępne na Windows (DirectML) i macOS (CoreML) – na tym systemie modele lokalne działają na procesorze (CPU).", "Available on Windows (DirectML) and macOS (CoreML) – on this system local models run on CPU."),
 ];

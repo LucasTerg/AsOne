@@ -22,6 +22,8 @@ pub use crate::settings::AiModel;
 
 /// Czy ta kompilacja potrafi uruchomić model lokalnie (ONNX Runtime: Linux, Windows, macOS).
 pub const AVAILABLE: bool = cfg!(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")));
+/// Czy ta kompilacja obsługuje akcelerację GPU dla lokalnych modeli ONNX (DirectML na Windows, CoreML na macOS).
+pub const GPU_AVAILABLE: bool = cfg!(all(feature = "ai", any(target_os = "windows", target_os = "macos")));
 /// RMBG-3.0 online (fal.ai) – wszędzie, także w przeglądarce (fal.ai pozwala na zapytania z przeglądarek).
 pub const FAL_AVAILABLE: bool = true;
 /// Edycja przez Replicate – wszędzie poza przeglądarką (Replicate blokuje zapytania z przeglądarek).
@@ -61,7 +63,7 @@ impl std::fmt::Display for AiError {
 /// Model generujący maskę alfa obiektu.
 pub trait BackgroundRemover: Send + Sync {
     /// Maska 1024×1024 dla obrazu rozciągniętego do 1024×1024: 0 = tło, 255 = obiekt.
-    fn predict_mask(&self, model: AiModel, path: &Path, image: &RgbaImage) -> Result<GrayImage, AiError>;
+    fn predict_mask(&self, model: AiModel, path: &Path, image: &RgbaImage, use_gpu: bool) -> Result<GrayImage, AiError>;
 
     /// Zwalnia wczytany model (wywoływane po dłuższej bezczynności).
     fn release(&self) {}
@@ -165,11 +167,165 @@ pub fn postprocess(raw: &[f32], model: AiModel) -> GrayImage {
         .unwrap_or_else(|| GrayImage::new(1, 1))
 }
 
-/// ONNX Runtime: sesja tworzona przy pierwszym użyciu i trzymana dla ostatniego pliku modelu.
+/// Sesja modelu z opcjonalnym awaryjnym przejściem z GPU na CPU podczas wykonania.
+#[cfg(any(test, all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
+pub(crate) struct FallbackSession<S> {
+    session: Option<S>,
+    pub used_gpu: bool,
+}
+
+#[cfg(any(test, all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
+impl<S> FallbackSession<S> {
+    pub fn new(session: S, used_gpu: bool) -> Self {
+        Self { session: Some(session), used_gpu }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub fn into_inner(mut self) -> S {
+        self.session.take().expect("session open")
+    }
+
+    /// Uruchamia `run`; jeśli sesja korzystała z GPU i zwróciła błąd, zwalnia ją przed otwarciem
+    /// sesji CPU i ponawia przebieg jeden raz na procesorze.
+    pub fn run_with_fallback<T, E: std::fmt::Display>(
+        &mut self,
+        label: &str,
+        mut run: impl FnMut(&mut S) -> Result<T, E>,
+        reopen_cpu: impl FnOnce() -> Result<S, E>,
+    ) -> Result<T, E> {
+        let Some(session) = self.session.as_mut() else {
+            let cpu = reopen_cpu()?;
+            self.used_gpu = false;
+            self.session = Some(cpu);
+            return run(self.session.as_mut().expect("cpu session open"));
+        };
+        match run(session) {
+            Ok(out) => Ok(out),
+            Err(e) if self.used_gpu => {
+                eprintln!("asone: {label} – błąd wykonania na GPU ({e}), ponawiam na CPU");
+                self.session = None;
+                trim_heap();
+                self.used_gpu = false;
+                let cpu = reopen_cpu()?;
+                self.session = Some(cpu);
+                run(self.session.as_mut().expect("cpu session open"))
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Próbuje otworzyć sesję z akceleracją GPU, a w razie błędu przechodzi na CPU.
+#[cfg(any(test, all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
+fn open_with_fallback<S, E: std::fmt::Display>(
+    prefer_gpu: bool,
+    gpu_available: bool,
+    model: &Path,
+    try_gpu: impl FnOnce() -> Result<S, E>,
+    try_cpu: impl FnOnce() -> Result<S, E>,
+) -> Result<(S, bool), E> {
+    if prefer_gpu && gpu_available {
+        match try_gpu() {
+            Ok(session) => return Ok((session, true)),
+            Err(e) => eprintln!("asone: akceleracja GPU niedostępna dla {} ({e}), powrót na CPU", model.display()),
+        }
+    }
+    try_cpu().map(|s| (s, false))
+}
+
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+pub(crate) type OrtSession = FallbackSession<ort::session::Session>;
+
+#[cfg(all(feature = "ai", target_os = "windows"))]
+fn gpu_ep() -> Option<ort::ep::ExecutionProviderDispatch> {
+    Some(ort::ep::DirectML::default().build().error_on_failure())
+}
+
+#[cfg(all(feature = "ai", target_os = "macos"))]
+fn gpu_ep() -> Option<ort::ep::ExecutionProviderDispatch> {
+    Some(ort::ep::CoreML::default().build().error_on_failure())
+}
+
+#[cfg(all(feature = "ai", target_os = "linux"))]
+fn gpu_ep() -> Option<ort::ep::ExecutionProviderDispatch> {
+    None
+}
+
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn build_session_with_eps(
+    env: &ort::environment::Environment,
+    model: &Path,
+    threads: usize,
+    prepacking: bool,
+    eps: &[ort::ep::ExecutionProviderDispatch],
+) -> Result<ort::session::Session, String> {
+    let err = |e: ort::Error| e.to_string();
+    let e2 = |e: ort::Error<ort::session::builder::SessionBuilder>| e.to_string();
+    // Oszczędzanie pamięci i zgodność z DirectML: tryb sekwencyjny, bez wzorca pamięci
+    // oraz bez areny CPU (arena trzyma szczyt zużycia na zawsze).
+    let mut builder = ort::session::Session::builder(env)
+        .map_err(err)?
+        .with_intra_threads(threads)
+        .map_err(e2)?
+        .with_parallel_execution(false)
+        .map_err(e2)?
+        .with_memory_pattern(false)
+        .map_err(e2)?;
+    if !prepacking {
+        builder = builder.with_prepacking(false).map_err(e2)?;
+    }
+    builder
+        .with_execution_providers(eps)
+        .map_err(e2)?
+        .commit_from_file(model)
+        .map_err(err)
+}
+
+/// Otwiera sesję ONNX Runtime z opcjonalną akceleracją GPU (DirectML / CoreML) i automatycznym
+/// powrotem na CPU, jeśli rejestracja lub kompilacja grafu dla GPU się nie powiedzie.
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+pub(crate) fn open_ort_session(model: &Path, prefer_gpu: bool, prepacking: bool) -> Result<OrtSession, String> {
+    let env = ort::init().with_name("asone").build().map_err(|e| e.to_string())?;
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let (session, used_gpu) = open_with_fallback(
+        prefer_gpu,
+        GPU_AVAILABLE,
+        model,
+        || {
+            let gpu = gpu_ep().ok_or_else(|| "akceleracja GPU niedostępna".to_string())?;
+            let cpu = ort::ep::CPU::default().with_arena_allocator(false).build();
+            build_session_with_eps(&env, model, threads, prepacking, &[gpu, cpu])
+        },
+        || {
+            let cpu = ort::ep::CPU::default().with_arena_allocator(false).build();
+            build_session_with_eps(&env, model, threads, prepacking, &[cpu])
+        },
+    )?;
+    Ok(FallbackSession::new(session, used_gpu))
+}
+
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn run_rmbg(session: &mut ort::session::Session, input: &[f32], model: AiModel) -> Result<GrayImage, String> {
+    let err = |e: ort::Error| e.to_string();
+    let output_name = session
+        .outputs()
+        .last()
+        .map(|o| o.name().to_string())
+        .ok_or_else(|| t!("model bez wyjść").to_string())?;
+    let tensor = ort::value::TensorRef::from_array_view(([1usize, 3, INPUT as usize, INPUT as usize], input)).map_err(err)?;
+    let outputs = session.run(ort::inputs![tensor]).map_err(err)?;
+    let (_, raw) = outputs[output_name.as_str()].try_extract_tensor::<f32>().map_err(err)?;
+    Ok(postprocess(raw, model))
+}
+
+/// ONNX Runtime: sesja tworzona przy pierwszym użyciu i trzymana dla ostatniego pliku modelu oraz trybu GPU/CPU.
 #[derive(Default)]
 pub struct OnnxBackgroundRemover {
     #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    session: std::sync::Mutex<Option<(PathBuf, ort::session::Session)>>,
+    session: std::sync::Mutex<Option<(PathBuf, bool, OrtSession)>>,
 }
 
 impl OnnxBackgroundRemover {
@@ -186,9 +342,9 @@ impl BackgroundRemover for OnnxBackgroundRemover {
         OnnxBackgroundRemover::release(self);
     }
 
-    fn predict_mask(&self, model: AiModel, path: &Path, image: &RgbaImage) -> Result<GrayImage, AiError> {
+    fn predict_mask(&self, model: AiModel, path: &Path, image: &RgbaImage, use_gpu: bool) -> Result<GrayImage, AiError> {
         if !AVAILABLE {
-            let _ = (model, image);
+            let _ = (model, image, use_gpu);
             return Err(AiError::BackendUnavailable(
                 "modele lokalne działają na Linux, Windows i macOS – tutaj wybierz RMBG-3.0 online (fal.ai) \
                  w Ustawienia › Preferencje › Usuwanie tła (AI)"
@@ -196,53 +352,35 @@ impl BackgroundRemover for OnnxBackgroundRemover {
             ));
         }
         if !path.is_file() {
+            let _ = use_gpu;
             return Err(AiError::ModelMissing(path.to_path_buf()));
         }
         #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         {
+            let prefer_gpu = use_gpu && GPU_AVAILABLE;
             let input = preprocess(image, model).map_err(AiError::Inference)?;
-            let err = |e: ort::Error| AiError::Inference(e.to_string());
             let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
-            let loaded = guard.as_ref().is_some_and(|(p, _)| p == path);
+            let loaded = guard.as_ref().is_some_and(|(p, g, s)| p == path && *g == prefer_gpu && s.is_open());
             if !loaded && guard.take().is_some() {
-                // Inny model: zwolnij go przed wczytaniem nowego (nie trzymaj dwóch naraz).
+                // Inny model albo zmiana trybu GPU/CPU: zwolnij go przed wczytaniem nowego (nie trzymaj dwóch naraz).
                 trim_heap();
             }
             check_memory(model, loaded)?;
             if !loaded {
-                let env = ort::init().with_name("asone").build().map_err(err)?;
-                let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-                let e2 = |e: ort::Error<ort::session::builder::SessionBuilder>| AiError::Inference(e.to_string());
-                // Oszczędzanie pamięci: bez areny CPU (arena trzyma szczyt zużycia na zawsze),
-                // bez wzorca pamięci i bez kopii wag „prepacked”.
-                let session = ort::session::Session::builder(&env)
-                    .map_err(err)?
-                    .with_intra_threads(threads)
-                    .map_err(e2)?
-                    .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
-                    .map_err(e2)?
-                    .with_memory_pattern(false)
-                    .map_err(e2)?
-                    .with_prepacking(false)
-                    .map_err(e2)?
-                    .commit_from_file(path)
-                    .map_err(err)?;
-                *guard = Some((path.to_path_buf(), session));
+                let ort = open_ort_session(path, prefer_gpu, false).map_err(AiError::Inference)?;
+                *guard = Some((path.to_path_buf(), prefer_gpu, ort));
             }
-            let Some((_, session)) = guard.as_mut() else { unreachable!() };
-            let output_name = session
-                .outputs()
-                .last()
-                .map(|o| o.name().to_string())
-                .ok_or_else(|| AiError::Inference(t!("model bez wyjść").into()))?;
-            let tensor = ort::value::Tensor::from_array(([1usize, 3, INPUT as usize, INPUT as usize], input.into_boxed_slice()))
-                .map_err(err)?;
-            let outputs = session.run(ort::inputs![tensor]).map_err(err)?;
-            let (_, raw) = outputs[output_name.as_str()].try_extract_tensor::<f32>().map_err(err)?;
-            let mask = postprocess(raw, model);
-            drop(outputs);
+            let Some((_, _, ort)) = guard.as_mut() else { unreachable!() };
+            let res = ort.run_with_fallback(
+                "RMBG",
+                |session| run_rmbg(session, &input, model),
+                || open_ort_session(path, false, false).map(|s| s.into_inner()),
+            );
+            if res.is_err() && !ort.is_open() {
+                *guard = None;
+            }
             trim_heap();
-            Ok(mask)
+            res.map_err(AiError::Inference)
         }
         #[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
         unreachable!()
@@ -257,6 +395,8 @@ pub struct AiJob {
     pub full_size: [u32; 2],
     pub model: AiModel,
     pub path: PathBuf,
+    /// Czy próbować akceleracji GPU (DirectML / CoreML) z powrotem na CPU.
+    pub use_gpu: bool,
     /// Oryginał – model online dostaje zdjęcie w wyższej rozdzielczości niż `image`.
     pub source: ImageSource,
     /// Klucz fal.ai (model online).
@@ -358,7 +498,7 @@ fn run_job(remover: &dyn BackgroundRemover, job: &AiJob) -> Result<Vec<u8>, AiEr
     let small = if job.model.is_online() {
         predict_online(job)?
     } else {
-        remover.predict_mask(job.model, &job.path, &job.image)?
+        remover.predict_mask(job.model, &job.path, &job.image, job.use_gpu)?
     };
     let (w, h) = small.dimensions();
     resize_gray(small.as_raw(), [w, h], job.full_size).map_err(AiError::Inference)
@@ -465,12 +605,72 @@ mod tests {
     fn brak_pliku_modelu() {
         let r = OnnxBackgroundRemover::default();
         let img = RgbaImage::new(4, 4);
-        let e = r.predict_mask(AiModel::Rmbg14, Path::new("/nie/istnieje.onnx"), &img);
+        let e = r.predict_mask(AiModel::Rmbg14, Path::new("/nie/istnieje.onnx"), &img, false);
         if AVAILABLE {
             assert!(matches!(e, Err(AiError::ModelMissing(_))));
         } else {
             assert!(matches!(e, Err(AiError::BackendUnavailable(_))));
         }
+    }
+
+    #[test]
+    fn otwieranie_sesji_z_fallbackiem_na_cpu() {
+        let model = Path::new("model.onnx");
+        // Wyłączone GPU → od razu CPU, nawet gdy platforma ma GPU.
+        let (s, gpu) = open_with_fallback(false, true, model, || -> Result<&str, &str> { panic!("nie wołać GPU") }, || Ok("cpu")).unwrap();
+        assert_eq!((s, gpu), ("cpu", false));
+
+        // Platforma bez GPU EP (np. Linux) → od razu CPU mimo włączonego przełącznika.
+        let (s, gpu) = open_with_fallback(true, false, model, || -> Result<&str, &str> { panic!("nie wołać GPU") }, || Ok("cpu")).unwrap();
+        assert_eq!((s, gpu), ("cpu", false));
+
+        // Dostępne i sprawne GPU → używa GPU.
+        let (s, gpu) = open_with_fallback(true, true, model, || -> Result<&str, &str> { Ok("gpu") }, || panic!("nie wołać CPU")).unwrap();
+        assert_eq!((s, gpu), ("gpu", true));
+
+        // Błąd inicjalizacji GPU → automatyczny powrót na CPU.
+        let (s, gpu) = open_with_fallback(true, true, model, || Err("brak DX12"), || Ok("cpu")).unwrap();
+        assert_eq!((s, gpu), ("cpu", false));
+    }
+
+    #[test]
+    fn przebieg_z_fallbackiem_zwalnia_gpu_przed_cpu() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let gpu_alive = AtomicBool::new(true);
+        struct Guard<'a>(&'a AtomicBool, bool);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                if self.1 {
+                    self.0.store(false, Ordering::SeqCst);
+                }
+            }
+        }
+
+        // Sesja GPU zawodzi przy `run` → zwalnia sesję GPU zanim otworzy CPU, ponawia i przechodzi.
+        let mut s = FallbackSession::new(Guard(&gpu_alive, true), true);
+        let out = s
+            .run_with_fallback(
+                "test",
+                |g| if g.1 { Err("błąd sterownika GPU") } else { Ok(42) },
+                || {
+                    assert!(!gpu_alive.load(Ordering::SeqCst), "sesja GPU musi być zwolniona przed alokacją CPU");
+                    Ok(Guard(&gpu_alive, false))
+                },
+            )
+            .unwrap();
+        assert_eq!(out, 42);
+        assert!(s.is_open());
+        assert!(!s.used_gpu, "kolejne przebiegi zostają na CPU");
+
+        // Błąd na samym CPU nie ponawia bez sensu przebiegu.
+        let mut cpu_only = FallbackSession::new(7u32, false);
+        let err = cpu_only.run_with_fallback::<(), _>(
+            "test",
+            |_| Err("uszkodzony model"),
+            || panic!("nie otwierać ponownie przy błędzie CPU"),
+        );
+        assert_eq!(err, Err("uszkodzony model"));
+        assert_eq!(cpu_only.into_inner(), 7);
     }
 
     #[test]
@@ -496,7 +696,7 @@ mod tests {
         let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/sample/produkt-1.jpg");
         let img = asone_core::imageio::decode_path(&sample).unwrap();
         let t = std::time::Instant::now();
-        let mask = OnnxBackgroundRemover::default().predict_mask(AiModel::Rmbg14, &path, &img).unwrap();
+        let mask = OnnxBackgroundRemover::default().predict_mask(AiModel::Rmbg14, &path, &img, false).unwrap();
         eprintln!("RMBG-1.4: {:?}", t.elapsed());
         if let Ok(out) = std::env::var("ASONE_MASK_OUT") {
             mask.save(out).unwrap();
@@ -527,7 +727,7 @@ mod tests {
         let remover = OnnxBackgroundRemover::default();
         for i in 0..3 {
             let t = std::time::Instant::now();
-            remover.predict_mask(model, &path, &img).unwrap();
+            remover.predict_mask(model, &path, &img, false).unwrap();
             eprintln!("{model:?} przebieg {i}: {:?} · {} · {}", t.elapsed(), status("VmRSS"), status("VmHWM"));
         }
         remover.release();

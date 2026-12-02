@@ -60,6 +60,13 @@ sha2 = "0.11"
 [target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-native", "api-23"], optional = true }
 
+# Akceleracja GPU lokalnych modeli ONNX: DirectML (Windows, DX12) oraz CoreML (macOS).
+[target.'cfg(target_os = "windows")'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["directml"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["coreml"], optional = true }
+
 # Desktop: schowek („Wklej nazwę”, także Wayland) i systemowy kosz („Usuń z dysku”).
 [target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control", "image-data"] }

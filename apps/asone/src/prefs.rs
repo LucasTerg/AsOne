@@ -172,6 +172,28 @@ fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.end_row();
 }
 
+/// Wspólny przełącznik akceleracji GPU dla lokalnych modeli ONNX (RMBG, LaMa, waifu2x).
+fn gpu_accel_row(ui: &mut Ui, s: &mut Settings) {
+    let pal = theme::p();
+    row(ui, t!("Obliczenia"), |ui| {
+        ui.vertical(|ui| {
+            let mut checked = s.ai_gpu && crate::ai::GPU_AVAILABLE;
+            if ui
+                .add_enabled(crate::ai::GPU_AVAILABLE, egui::Checkbox::new(&mut checked, t!("Akceleracja GPU (DirectML / CoreML)")))
+                .changed()
+            {
+                s.ai_gpu = checked;
+            }
+            let note = if crate::ai::GPU_AVAILABLE {
+                t!("Wspólne dla RMBG, LaMa i waifu2x; w razie błędu sterownika lub braku pamięci automatycznie wraca na procesor (CPU).")
+            } else {
+                t!("Dostępne na Windows (DirectML) i macOS (CoreML) – na tym systemie modele lokalne działają na procesorze (CPU).")
+            };
+            ui.colored_label(pal.text_dim, egui::RichText::new(note).small());
+        });
+    });
+}
+
 fn interface_page(ui: &mut Ui, s: &mut Settings) {
     ui.heading(t!("Interfejs"));
     ui.add_space(6.0);
@@ -540,6 +562,9 @@ fn retouch_page(ui: &mut Ui, s: &mut Settings, download: Option<&DownloadView>, 
                 ui.hyperlink_to(t!("strona modelu"), crate::settings::LAMA_PAGE);
             });
         });
+        if crate::ai::AVAILABLE {
+            gpu_accel_row(ui, s);
+        }
         row(ui, t!("Plik modelu"), |ui| {
             ui.horizontal(|ui| {
                 let default = crate::settings::default_models_dir().join(crate::settings::LAMA_FILE);
@@ -649,6 +674,9 @@ fn upscale_page(ui: &mut Ui, s: &mut Settings) {
                     });
                 });
             });
+            if crate::ai::AVAILABLE {
+                gpu_accel_row(ui, s);
+            }
         });
     });
     ui.add_space(10.0);
@@ -846,6 +874,7 @@ fn ai_page(ui: &mut Ui, s: &mut Settings, download: Option<&DownloadView>, resul
                 }
             });
         });
+        gpu_accel_row(ui, s);
         row(ui, t!("Plik modelu"), |ui| {
             ui.horizontal(|ui| {
                 let default = crate::settings::default_models_dir().join(s.ai_model.file_name());

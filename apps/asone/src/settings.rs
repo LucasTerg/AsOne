@@ -443,6 +443,8 @@ pub struct Settings {
     pub ai_path_14: String,
     /// Ścieżka pliku RMBG-2.0 (pusta = domyślna w katalogu danych AsOne).
     pub ai_path_20: String,
+    /// Akceleracja GPU lokalnych modeli ONNX (DirectML na Windows, CoreML na macOS; z powrotem na CPU przy błędzie).
+    pub ai_gpu: bool,
     /// Token Hugging Face (tylko do pobrania RMBG-2.0; zapisywany lokalnie).
     pub hf_token: String,
     /// Klucz API fal.ai (RMBG-3.0 online; zapisywany lokalnie). Pusty = zmienna środowiskowa `FAL_KEY`.
@@ -524,6 +526,7 @@ impl Default for Settings {
             ai_model: AiModel::Rmbg14,
             ai_path_14: String::new(),
             ai_path_20: String::new(),
+            ai_gpu: false,
             hf_token: String::new(),
             fal_key: String::new(),
             quality: 90,
@@ -611,6 +614,11 @@ impl Settings {
     pub fn out_subfolder_name(&self) -> String {
         let name = self.out_subfolder.trim().trim_matches(['/', '\\']).trim();
         if name.is_empty() { "web".into() } else { name.to_string() }
+    }
+
+    /// Czy lokalne modele ONNX (RMBG, LaMa, waifu2x) mają próbować akceleracji GPU z powrotem na CPU.
+    pub fn ai_gpu_active(&self) -> bool {
+        self.ai_gpu && crate::ai::GPU_AVAILABLE
     }
 
     /// waifu2x widoczny: włączony i ta wersja uruchamia modele lokalnie.
@@ -799,16 +807,19 @@ impl Settings {
                 self.ai_model = d.ai_model;
                 self.ai_path_14 = d.ai_path_14;
                 self.ai_path_20 = d.ai_path_20;
+                self.ai_gpu = d.ai_gpu;
             }
             PrefsSection::Retouch => {
                 self.lama_enabled = d.lama_enabled;
                 self.lama_path = d.lama_path;
+                self.ai_gpu = d.ai_gpu;
             }
             PrefsSection::Upscale => {
                 self.waifu2x_enabled = d.waifu2x_enabled;
                 self.waifu2x_style = d.waifu2x_style;
                 self.waifu2x_noise = d.waifu2x_noise;
                 self.waifu2x_scale = d.waifu2x_scale;
+                self.ai_gpu = d.ai_gpu;
             }
             PrefsSection::Replicate => {
                 // Klucz zostaje – „Przywróć domyślne” nie kasuje danych logowania.
@@ -925,6 +936,20 @@ mod tests {
         assert_eq!(s.number_pad, 1);
         assert!(!s.name_lowercase);
         assert!(!s.clear_name_after_export);
+        assert!(!s.ai_gpu);
+    }
+
+    #[test]
+    fn akceleracja_gpu_domyslnie_wylaczona_i_reset() {
+        let mut s = Settings::default();
+        assert!(!s.ai_gpu);
+        assert!(!s.ai_gpu_active());
+
+        s.ai_gpu = true;
+        assert_eq!(s.ai_gpu_active(), crate::ai::GPU_AVAILABLE);
+
+        s.reset_section(PrefsSection::Ai);
+        assert!(!s.ai_gpu);
     }
 
     #[test]

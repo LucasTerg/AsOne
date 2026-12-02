@@ -30,7 +30,7 @@ pub fn context_rect(sel: PxRect, size: [u32; 2]) -> PxRect {
 }
 
 /// Zdjęcie z zaznaczonym prostokątem dorysowanym przez LaMa (rozmiar i kanał alfa bez zmian).
-pub fn inpaint(model: &Path, image: &RgbaImage, sel: PxRect) -> Result<RgbaImage, String> {
+pub fn inpaint(model: &Path, image: &RgbaImage, sel: PxRect, use_gpu: bool) -> Result<RgbaImage, String> {
     if !model.is_file() {
         return Err(t!(
             "Brak pliku modelu LaMa: {path} – pobierz go w Ustawienia › Preferencje › Retusz (LaMa)",
@@ -66,7 +66,7 @@ pub fn inpaint(model: &Path, image: &RgbaImage, sel: PxRect) -> Result<RgbaImage
         }
     }
 
-    let output = run_model(model, input, mask)?;
+    let output = run_model(model, &input, &mask, use_gpu)?;
     let peak = output.iter().fold(0f32, |m, &v| m.max(v));
     let scale = if peak <= 1.5 { 255.0 } else { 1.0 };
     let mut filled = RgbaImage::new(SIZE, SIZE);
@@ -104,26 +104,23 @@ pub fn inpaint(model: &Path, image: &RgbaImage, sel: PxRect) -> Result<RgbaImage
 
 /// Jeden przebieg modelu (sesja tworzona na czas zadania – retusz jest okazjonalny).
 #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-fn run_model(model: &Path, image: Vec<f32>, mask: Vec<f32>) -> Result<Vec<f32>, String> {
+fn run_model(model: &Path, image: &[f32], mask: &[f32], use_gpu: bool) -> Result<Vec<f32>, String> {
+    let mut ort = crate::ai::open_ort_session(model, use_gpu, true).map_err(|e| format!("LaMa: {e}"))?;
+    ort.run_with_fallback(
+        "LaMa",
+        |session| run_lama_once(session, image, mask),
+        || crate::ai::open_ort_session(model, false, true).map(|s| s.into_inner()).map_err(|e| format!("LaMa: {e}")),
+    )
+}
+
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn run_lama_once(session: &mut ort::session::Session, image: &[f32], mask: &[f32]) -> Result<Vec<f32>, String> {
     let err = |e: ort::Error| format!("LaMa: {e}");
-    let e2 = |e: ort::Error<ort::session::builder::SessionBuilder>| format!("LaMa: {e}");
-    let env = ort::init().with_name("asone").build().map_err(err)?;
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let mut session = ort::session::Session::builder(&env)
-        .map_err(err)?
-        .with_intra_threads(threads)
-        .map_err(e2)?
-        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
-        .map_err(e2)?
-        .with_memory_pattern(false)
-        .map_err(e2)?
-        .commit_from_file(model)
-        .map_err(err)?;
     // Kolejność wejść z modelu: „image” i „mask” (gdyby maska była pierwsza – zamiana).
     let mask_first = session.inputs().first().is_some_and(|i| i.name().to_lowercase().contains("mask"));
     let n = SIZE as usize;
-    let image = ort::value::Tensor::from_array(([1usize, 3, n, n], image.into_boxed_slice())).map_err(err)?;
-    let mask = ort::value::Tensor::from_array(([1usize, 1, n, n], mask.into_boxed_slice())).map_err(err)?;
+    let image = ort::value::TensorRef::from_array_view(([1usize, 3, n, n], image)).map_err(err)?;
+    let mask = ort::value::TensorRef::from_array_view(([1usize, 1, n, n], mask)).map_err(err)?;
     let output_name = session.outputs().first().map(|o| o.name().to_string()).ok_or(t!("LaMa: model bez wyjść"))?;
     let outputs = if mask_first {
         session.run(ort::inputs![mask, image]).map_err(err)?
@@ -138,7 +135,7 @@ fn run_model(model: &Path, image: Vec<f32>, mask: Vec<f32>) -> Result<Vec<f32>, 
 }
 
 #[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
-fn run_model(_model: &Path, _image: Vec<f32>, _mask: Vec<f32>) -> Result<Vec<f32>, String> {
+fn run_model(_model: &Path, _image: &[f32], _mask: &[f32], _use_gpu: bool) -> Result<Vec<f32>, String> {
     Err(t!("Retusz LaMa działa lokalnie w wersji na Linux, Windows i macOS").into())
 }
 
@@ -172,7 +169,7 @@ mod tests {
             }
         }
         let t = std::time::Instant::now();
-        let out = inpaint(&model, &img, sel).unwrap();
+        let out = inpaint(&model, &img, sel, false).unwrap();
         eprintln!("LaMa: {:?}", t.elapsed());
         if let Ok(p) = std::env::var("ASONE_LAMA_OUT") {
             out.save(p).unwrap();
