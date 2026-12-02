@@ -645,6 +645,7 @@ impl AsOneApp {
     pub(super) fn start_remove_background(&mut self, id: DocId) {
         let model = self.settings.ai_model;
         let path = self.settings.ai_model_path();
+        let use_gpu = self.settings.ai_gpu_active();
         let fal_key = if model.is_online() { self.settings.fal_api_key() } else { String::new() };
         let Some(doc) = self.docs.get_mut(&id) else { return };
         let (Some(image), Some(full_size)) = (doc.ai_proxy.clone(), doc.src_size()) else { return };
@@ -652,7 +653,7 @@ impl AsOneApp {
             return;
         }
         doc.ai = AiState::Running;
-        let job = AiJob { id, image, full_size, model, path, source: doc.pixel_source(), fal_key };
+        let job = AiJob { id, image, full_size, model, path, use_gpu, source: doc.pixel_source(), fal_key };
         self.ai.submit(job);
     }
 
@@ -671,13 +672,14 @@ impl AsOneApp {
     /// waifu2x: powiększenie zdjęcia (wariant z panelu), lokalnie.
     pub(super) fn start_upscale(&mut self, id: DocId) {
         let variant = self.settings.waifu2x_variant();
+        let use_gpu = self.settings.ai_gpu_active();
         let Some(doc) = self.docs.get_mut(&id) else { return };
         if !matches!(doc.load, LoadState::Ready) || doc.gpu.is_none() || doc.busy.is_some() {
             return;
         }
         doc.commit_history();
         let (busy, progress) = crate::document::Busy::with_progress(t!("Powiększanie (waifu2x)…"));
-        self.loader.request_upscale(id, doc.pixel_source(), doc.mask_cpu.clone(), variant, progress);
+        self.loader.request_upscale(id, doc.pixel_source(), doc.mask_cpu.clone(), variant, use_gpu, progress);
         doc.busy = Some(busy);
         let first = !crate::waifu2x::models_dir().join(variant.file_name()).is_file();
         self.toast(
@@ -689,6 +691,7 @@ impl AsOneApp {
     /// Retusz LaMa: zaznaczony prostokąt (narzędzie M) dorysowany z otoczenia, lokalnie.
     pub(super) fn start_inpaint(&mut self, id: DocId) {
         let model = self.settings.lama_model_path();
+        let use_gpu = self.settings.ai_gpu_active();
         if !model.is_file() {
             self.toast(t!("Brak modelu LaMa – pobierz go w Ustawienia › Preferencje › Retusz (LaMa)"), true);
             self.prefs.open(crate::settings::PrefsSection::Retouch, &self.settings);
@@ -703,7 +706,7 @@ impl AsOneApp {
             return;
         }
         doc.commit_history();
-        self.loader.request_inpaint(id, doc.pixel_source(), doc.mask_cpu.clone(), rect, model);
+        self.loader.request_inpaint(id, doc.pixel_source(), doc.mask_cpu.clone(), rect, model, use_gpu);
         doc.busy = Some(crate::document::Busy::new(t!("Usuwanie obiektu (LaMa)…")));
         self.toast(t!("Retusz LaMa – kilka sekund…"), false);
     }

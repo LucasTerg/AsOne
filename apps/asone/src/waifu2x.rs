@@ -95,7 +95,12 @@ pub fn models_dir() -> PathBuf {
 
 /// Powiększony obraz (rozmiar × skala); alfa skalowana zwykłym filtrem.
 /// `progress` – postęp 0–1000 (kafelki), np. dla paska w interfejsie.
-pub fn upscale(image: &RgbaImage, variant: Variant, progress: Option<&std::sync::atomic::AtomicU32>) -> Result<RgbaImage, String> {
+pub fn upscale(
+    image: &RgbaImage,
+    variant: Variant,
+    use_gpu: bool,
+    progress: Option<&std::sync::atomic::AtomicU32>,
+) -> Result<RgbaImage, String> {
     let (w, h) = image.dimensions();
     if w.max(h) > MAX_INPUT_SIDE {
         return Err(t!("waifu2x jest dla mniejszych zdjęć – dłuższy bok najwyżej {max} px", max = MAX_INPUT_SIDE));
@@ -126,7 +131,7 @@ pub fn upscale(image: &RgbaImage, variant: Variant, progress: Option<&std::sync:
     let mut weight = vec![0f32; (ow * oh) as usize];
     let out_tile = TILE * s - 2 * variant.offset();
     let ramp = (BLEND * s) as f32;
-    let mut session = Session::open(&model)?;
+    let mut session = Session::open(&model, use_gpu)?;
     for ty in 0..ny {
         for tx in 0..nx {
             // Kafelek wejścia: od (tx·step − pad, ty·step − pad), T×T.
@@ -142,7 +147,7 @@ pub fn upscale(image: &RgbaImage, variant: Variant, progress: Option<&std::sync:
                     input[2 * plane + i] = p[2];
                 }
             }
-            let y_out = session.run(input, TILE)?;
+            let y_out = session.run(&input, TILE)?;
             if let Some(p) = progress {
                 let done = ty * nx + tx + 1;
                 p.store(done * 1000 / (nx * ny), std::sync::atomic::Ordering::Relaxed);
@@ -242,49 +247,48 @@ fn download(_url: &str, _dest: &Path) -> Result<(), String> {
 /// Sesja ONNX na czas jednego powiększenia.
 struct Session {
     #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    inner: ort::session::Session,
+    ort: crate::ai::OrtSession,
+    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    model: PathBuf,
 }
 
 impl Session {
     #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    fn open(model: &Path) -> Result<Self, String> {
-        let err = |e: ort::Error| format!("waifu2x: {e}");
-        let e2 = |e: ort::Error<ort::session::builder::SessionBuilder>| format!("waifu2x: {e}");
-        let env = ort::init().with_name("asone").build().map_err(err)?;
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let inner = ort::session::Session::builder(&env)
-            .map_err(err)?
-            .with_intra_threads(threads)
-            .map_err(e2)?
-            .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
-            .map_err(e2)?
-            .with_memory_pattern(false)
-            .map_err(e2)?
-            .commit_from_file(model)
-            .map_err(err)?;
-        Ok(Self { inner })
+    fn open(model: &Path, use_gpu: bool) -> Result<Self, String> {
+        let ort = crate::ai::open_ort_session(model, use_gpu, true).map_err(|e| format!("waifu2x: {e}"))?;
+        Ok(Self { ort, model: model.to_path_buf() })
     }
 
     #[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
-    fn open(_model: &Path) -> Result<Self, String> {
+    fn open(_model: &Path, _use_gpu: bool) -> Result<Self, String> {
         Err(t!("waifu2x działa lokalnie na Linux, Windows i macOS").into())
     }
 
     #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    fn run(&mut self, input: Vec<f32>, tile: u32) -> Result<Vec<f32>, String> {
-        let err = |e: ort::Error| format!("waifu2x: {e}");
-        let n = tile as usize;
-        let x = ort::value::Tensor::from_array(([1usize, 3, n, n], input.into_boxed_slice())).map_err(err)?;
-        let name = self.inner.outputs().first().map(|o| o.name().to_string()).ok_or(t!("waifu2x: model bez wyjść"))?;
-        let outputs = self.inner.run(ort::inputs![x]).map_err(err)?;
-        let (_, raw) = outputs[name.as_str()].try_extract_tensor::<f32>().map_err(err)?;
-        Ok(raw.to_vec())
+    fn run(&mut self, input: &[f32], tile: u32) -> Result<Vec<f32>, String> {
+        let model = &self.model;
+        self.ort.run_with_fallback(
+            "waifu2x",
+            |session| run_tile(session, input, tile),
+            || crate::ai::open_ort_session(model, false, true).map(|s| s.into_inner()).map_err(|e| format!("waifu2x: {e}")),
+        )
     }
 
     #[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
-    fn run(&mut self, _input: Vec<f32>, _tile: u32) -> Result<Vec<f32>, String> {
+    fn run(&mut self, _input: &[f32], _tile: u32) -> Result<Vec<f32>, String> {
         Err(t!("waifu2x działa lokalnie na Linux, Windows i macOS").into())
     }
+}
+
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn run_tile(session: &mut ort::session::Session, input: &[f32], tile: u32) -> Result<Vec<f32>, String> {
+    let err = |e: ort::Error| format!("waifu2x: {e}");
+    let n = tile as usize;
+    let x = ort::value::TensorRef::from_array_view(([1usize, 3, n, n], input)).map_err(err)?;
+    let name = session.outputs().first().map(|o| o.name().to_string()).ok_or(t!("waifu2x: model bez wyjść"))?;
+    let outputs = session.run(ort::inputs![x]).map_err(err)?;
+    let (_, raw) = outputs[name.as_str()].try_extract_tensor::<f32>().map_err(err)?;
+    Ok(raw.to_vec())
 }
 
 #[cfg(test)]
@@ -318,7 +322,7 @@ mod tests {
         let img = asone_core::imageio::decode_path(&sample).unwrap();
         let small = asone_core::imageio::resize_rgba(&img, [400, 300], asone_core::imageio::lanczos3()).unwrap();
         let t = std::time::Instant::now();
-        let out = upscale(&small, Variant { style: Style::Photo, noise: Some(1), scale: 2 }, None).unwrap();
+        let out = upscale(&small, Variant { style: Style::Photo, noise: Some(1), scale: 2 }, false, None).unwrap();
         eprintln!("waifu2x: {:?}, {:?} → {:?}", t.elapsed(), small.dimensions(), out.dimensions());
         if let Ok(p) = std::env::var("ASONE_W2X_OUT") {
             out.save(p).unwrap();

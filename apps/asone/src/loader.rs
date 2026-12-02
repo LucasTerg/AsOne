@@ -161,14 +161,22 @@ impl Loader {
     }
 
     /// Retusz LaMa: zaznaczony prostokąt dorysowany z otoczenia; maska zakładki zostaje.
-    pub fn request_inpaint(&self, id: DocId, source: ImageSource, mask: Vec<u8>, rect: asone_core::edits::PxRect, model: std::path::PathBuf) {
+    pub fn request_inpaint(
+        &self,
+        id: DocId,
+        source: ImageSource,
+        mask: Vec<u8>,
+        rect: asone_core::edits::PxRect,
+        model: std::path::PathBuf,
+        use_gpu: bool,
+    ) {
         let (tx, ctx, gpu) = (self.tx.clone(), self.ctx.clone(), self.gpu.clone());
         self.tasks.spawn(move || {
             let started = crate::platform::Instant::now();
             let result = (|| -> Result<LoadResult, String> {
                 let gpu = gpu.ok_or(t!("Brak GPU (wgpu)"))?;
                 let (img, _) = decode_for_gpu(&source, gpu.max_texture_dim)?;
-                let out = crate::lama::inpaint(&model, &img, rect)?;
+                let out = crate::lama::inpaint(&model, &img, rect, use_gpu)?;
                 drop(img);
                 let thumb = thumbnail(&out)?;
                 let content = Arc::new(out);
@@ -188,6 +196,7 @@ impl Loader {
         source: ImageSource,
         mask: Vec<u8>,
         variant: crate::waifu2x::Variant,
+        use_gpu: bool,
         progress: Arc<std::sync::atomic::AtomicU32>,
     ) {
         let (tx, ctx, gpu) = (self.tx.clone(), self.ctx.clone(), self.gpu.clone());
@@ -201,7 +210,7 @@ impl Loader {
                 if new[0].max(new[1]) > gpu.max_texture_dim {
                     return Err(t!("wynik {w}×{h} px przekracza limit karty graficznej ({max} px)", w = new[0], h = new[1], max = gpu.max_texture_dim));
                 }
-                let out = crate::waifu2x::upscale(&img, variant, Some(&progress))?;
+                let out = crate::waifu2x::upscale(&img, variant, use_gpu, Some(&progress))?;
                 drop(img);
                 let mask = if mask.len() == size[0] as usize * size[1] as usize {
                     asone_core::imageio::resize_gray(&mask, size, new)?
