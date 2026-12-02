@@ -5,3 +5,5 @@
 7c4ef07  Google | Gemini 4 Hydrogen
 be155aa  Google | Gemini 4 Neon
 9a076c0  Google | Gemini 4 Neon
+ab6239e  Google | Gemini 4 Carbon
+c055751  Google | Gemini 4 Carbon
