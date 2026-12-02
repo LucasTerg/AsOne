@@ -1,0 +1,32 @@
+# Fuzzing (cargo-fuzz, Rust nightly): `cargo +nightly fuzz run nazwy` / `cargo +nightly fuzz run dekodowanie`.
+# Osobny workspace – nie wchodzi do zwykłego budowania. W CI: .github/workflows/glebokie.yml (raz w tygodniu).
+[package]
+name = "asone-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# Bez MozJPEG i AVIF (biblioteki C) – fuzzing obejmuje dekodery napisane w Ruście.
+asone-core = { path = "../crates/asone-core", default-features = false }
+
+[[bin]]
+name = "nazwy"
+path = "fuzz_targets/nazwy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dekodowanie"
+path = "fuzz_targets/dekodowanie.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

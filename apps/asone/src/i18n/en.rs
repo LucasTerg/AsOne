@@ -342,6 +342,7 @@ pub static EN: &[(&str, &str)] = &[
     ("Narzędzie prostokąta: przeciągnij po kurzu, napisie albo metce", "Rectangle tool: drag over the dust, text or tag"),
     ("Usuń obiekt (LaMa)", "Remove object (LaMa)"),
     ("Film o programie", "Watch the film"),
+    ("AsOne w AppImageHub", "AsOne on AppImageHub"),
     ("Film:", "Film:"),
     ("Otwórz film w przeglądarce", "Open the film in the browser"),
     ("Najpierw zaznacz obszar narzędziem M", "First select an area with tool M"),

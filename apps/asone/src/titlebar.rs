@@ -11,6 +11,7 @@ use crate::theme::{self, ThemeKind};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MenuAction {
     PromoFilm,
+    AppImageHub,
     AddFiles,
     AddFolder,
     Export,
@@ -285,6 +286,10 @@ fn menu_contents(index: usize, ui: &mut Ui, settings: &Settings, state: MenuStat
             }
             if item(ui, t!("Film o programie"), "") {
                 out.push(MenuAction::PromoFilm);
+            }
+            // Katalog AppImage – tylko w wersjach na Linuksa (AppImage, Flatpak, tar.gz).
+            if cfg!(target_os = "linux") && item(ui, t!("AsOne w AppImageHub"), "") {
+                out.push(MenuAction::AppImageHub);
             }
             if cfg!(not(target_arch = "wasm32")) && item(ui, t!("Sprawdź aktualizacje…"), "") {
                 out.push(MenuAction::CheckUpdates);

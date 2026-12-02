@@ -1,0 +1,56 @@
+# Kontrola każdego pull requesta: testy, clippy, wersja przeglądarkowa i znane luki w zależnościach.
+# Lekka (tylko Linux) – pełne budowanie na wszystkie systemy robi release.yml po scaleniu.
+name: Kontrola PR
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    name: Testy, clippy, WASM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # build.rs liczy statystyki z git log
+      - name: Pakiety systemowe
+        run: |
+          echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends nasm pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pr
+      - name: Testy
+        run: cargo test --workspace --locked
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Wersja przeglądarkowa (WASM)
+        run: cargo check -p asone --target wasm32-unknown-unknown --no-default-features --locked
+
+  advisories:
+    name: Znane luki w zależnościach (RustSec)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories

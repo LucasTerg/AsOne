@@ -80,9 +80,38 @@ pub fn expand_paths(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     out
 }
 
-fn decode_reader<R: std::io::BufRead + std::io::Seek>(mut reader: ImageReader<R>) -> Result<RgbaImage, String> {
-    reader.no_limits();
+/// Limit pamięci przy zwykłym wczytywaniu zdjęć: zdjęcie 200 MPx potrzebuje ok. 0,8 GB, a spreparowany
+/// plik (np. 32-bajtowy BMP deklarujący 49 408 × 20 048 px) kończy się błędem zamiast próby zajęcia GB.
+#[cfg(not(target_arch = "wasm32"))]
+pub const MAX_DECODE_BYTES: u64 = 4 << 30;
+/// W przeglądarce (pamięć WebAssembly ma najwyżej 4 GB na całą kartę).
+#[cfg(target_arch = "wasm32")]
+pub const MAX_DECODE_BYTES: u64 = 2 << 30;
+
+fn decode_reader<R: std::io::BufRead + std::io::Seek>(reader: ImageReader<R>) -> Result<RgbaImage, String> {
+    decode_reader_with(reader, Some(MAX_DECODE_BYTES))
+}
+
+/// `max_alloc` – limit pamięci dekodera w bajtach (bufor dekodera i wynik RGBA).
+fn decode_reader_with<R: std::io::BufRead + std::io::Seek>(mut reader: ImageReader<R>, max_alloc: Option<u64>) -> Result<RgbaImage, String> {
+    match max_alloc {
+        Some(bytes) => {
+            let mut limits = image::Limits::default();
+            limits.max_alloc = Some(bytes);
+            reader.limits(limits);
+        }
+        None => reader.no_limits(),
+    }
     let mut decoder = reader.into_decoder().map_err(|e| format!("Nieobsługiwany format: {e}"))?;
+    // `from_decoder` rezerwuje bufor bez pytania o limit – sprawdzamy sami (bufor dekodera i wynik RGBA),
+    // zanim cokolwiek zostanie zarezerwowane (np. 32-bajtowy BMP deklarujący 49 408 × 20 048 px).
+    if let Some(max) = max_alloc {
+        let (w, h) = decoder.dimensions();
+        let rgba = u64::from(w) * u64::from(h) * 4;
+        if decoder.total_bytes() > max || rgba > max {
+            return Err(format!("Obraz za duży: {w} × {h} px"));
+        }
+    }
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
@@ -113,6 +142,18 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<RgbaImage, String> {
         .with_guessed_format()
         .map_err(|e| format!("Nie można odczytać danych: {e}"))?;
     decode_reader(reader)
+}
+
+/// Jak [`decode_bytes`], ale z limitem pamięci dekodera (dane z niezaufanego źródła, fuzzing).
+/// Obrazy, które by go przekroczyły, kończą się błędem zamiast próby rezerwacji pamięci.
+pub fn decode_bytes_limited(bytes: &[u8], max_alloc: u64) -> Result<RgbaImage, String> {
+    if is_avif(bytes) {
+        return decode_avif(bytes);
+    }
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("Nie można odczytać danych: {e}"))?;
+    decode_reader_with(reader, Some(max_alloc))
 }
 
 /// Informacje o pliku obrazu (bez modyfikacji).
@@ -222,6 +263,17 @@ pub fn resize_gray(src: &[u8], size: [u32; 2], new_size: [u32; 2]) -> Result<Vec
 
 #[cfg(test)]
 mod tests {
+    /// Znalezione fuzzingiem: 32-bajtowy BMP deklaruje 49 408 × 20 048 px (prawie 3 GB bufora).
+    #[test]
+    fn maly_plik_nie_rezerwuje_gigabajtow() {
+        let bmp: [u8; 32] = [
+            0x42, 0x4d, 0xd0, 0x00, 0x00, 0xbf, 0x20, 0x20, 0x00, 0x01, 0x49, 0x49, 0x0a, 0x00, 0x0c, 0x00,
+            0x00, 0x00, 0x00, 0xc1, 0x50, 0x4e, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+        ];
+        let err = decode_bytes_limited(&bmp, 64 << 20).unwrap_err();
+        assert!(err.contains("za duży"), "{err}");
+    }
+
 
     #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
     #[test]

@@ -30,6 +30,7 @@ pub static EN_CORE: &[(&str, &str)] = &[
     ("AVIF nie jest obsługiwany w tej wersji (np. w przeglądarce)", "AVIF is not supported in this version (e.g. in the browser)"),
     ("zły rozmiar obrazu", "wrong image size"),
     ("Nieobsługiwany format: {}", "Unsupported format: {0}"),
+    ("Obraz za duży: {} × {} px", "Image too large: {0} × {1} px"),
     ("Błąd dekodowania: {}", "Decoding error: {0}"),
     ("Nie można otworzyć pliku: {}", "Cannot open the file: {0}"),
     ("Nie można odczytać pliku: {}", "Cannot read the file: {0}"),

@@ -1,0 +1,41 @@
+# CodeRabbit – automatyczna recenzja pull requestów (https://coderabbit.ai, darmowy dla repozytoriów publicznych).
+language: pl-PL
+early_access: false
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!vendor/**"
+    - "!Cargo.lock"
+    - "!fuzz/Cargo.lock"
+    - "!promo/index.min.html"
+    - "!docs/screenshots/**"
+    - "!**/*.png"
+    - "!**/*.jpg"
+  path_instructions:
+    - path: "apps/asone/src/**/*.rs"
+      instructions: |
+        Każdy nowy tekst interfejsu w t!("…") musi mieć tłumaczenie w apps/asone/src/i18n/en.rs
+        (test wszystkie_napisy_maja_tlumaczenie). Nowe opcje w ustawieniach domyślnie wyłączone,
+        a stare pliki ustawień muszą się dalej wczytywać (#[serde(default)]).
+    - path: "crates/asone-core/src/naming.rs"
+      instructions: |
+        Nazwy plików zachowują wielkość liter wpisanej nazwy (wzór Nazwa-MARKA-Model); małe litery
+        tylko jako opcja. Nie wypisuj reguł zamiany znaków w README, podpowiedziach ani komentarzach do PR.
+    - path: "crates/asone-core/src/imageio.rs"
+      instructions: |
+        Dane z niezaufanych źródeł (MCP, przeglądarka) dekodować z limitem pamięci; uwaga na ścieżki,
+        które omijają limity biblioteki image (DynamicImage::from_decoder).
+    - path: ".github/workflows/**"
+      instructions: |
+        Pełne budowanie (release.yml) kosztuje minuty CI – zmiany mają nie dokładać pracy przy każdym
+        pushu; kontrola PR (pr.yml) ma zostać lekka.
+chat:
+  auto_reply: true

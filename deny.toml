@@ -1,0 +1,9 @@
+# cargo-deny – kontrola znanych luk (baza RustSec) w .github/workflows/pr.yml:
+#   cargo deny check advisories
+[advisories]
+version = 2
+# Czerwony znaczek: znane luki (zawsze) i biblioteki bez opieki, których używamy bezpośrednio;
+# porzucone zależności zależności tylko jako ostrzeżenie w logu.
+unmaintained = "workspace"
+yanked = "warn"
+ignore = []
