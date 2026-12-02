@@ -284,11 +284,28 @@ fn build_session_with_eps(
         .map_err(err)
 }
 
+/// Współdzielone środowisko ONNX Runtime (w `ort` dozwolone jest tylko jedno na cały proces).
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn ort_env() -> Result<&'static ort::environment::Environment, String> {
+    static ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
+    if let Some(env) = ENV.get() {
+        return Ok(env);
+    }
+    static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = INIT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(env) = ENV.get() {
+        return Ok(env);
+    }
+    let env = ort::init().with_name("asone").build().map_err(|e| e.to_string())?;
+    let _ = ENV.set(env);
+    Ok(ENV.get().expect("ort env initialized"))
+}
+
 /// Otwiera sesję ONNX Runtime z opcjonalną akceleracją GPU (DirectML / CoreML) i automatycznym
 /// powrotem na CPU, jeśli rejestracja lub kompilacja grafu dla GPU się nie powiedzie.
 #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 pub(crate) fn open_ort_session(model: &Path, prefer_gpu: bool, prepacking: bool) -> Result<OrtSession, String> {
-    let env = ort::init().with_name("asone").build().map_err(|e| e.to_string())?;
+    let env = ort_env()?;
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let (session, used_gpu) = open_with_fallback(
         prefer_gpu,
@@ -297,11 +314,11 @@ pub(crate) fn open_ort_session(model: &Path, prefer_gpu: bool, prepacking: bool)
         || {
             let gpu = gpu_ep().ok_or_else(|| "akceleracja GPU niedostępna".to_string())?;
             let cpu = ort::ep::CPU::default().with_arena_allocator(false).build();
-            build_session_with_eps(&env, model, threads, prepacking, &[gpu, cpu])
+            build_session_with_eps(env, model, threads, prepacking, &[gpu, cpu])
         },
         || {
             let cpu = ort::ep::CPU::default().with_arena_allocator(false).build();
-            build_session_with_eps(&env, model, threads, prepacking, &[cpu])
+            build_session_with_eps(env, model, threads, prepacking, &[cpu])
         },
     )?;
     Ok(FallbackSession::new(session, used_gpu))
@@ -434,6 +451,17 @@ impl AiWorker {
     /// Wynik odebrany przez UI (do liczenia bezczynności).
     pub fn job_finished(&mut self) {
         self.pending = self.pending.saturating_sub(1);
+    }
+
+    /// Zleca natychmiastowe zwolnienie wczytanej sesji (np. po wyłączeniu GPU albo zmianie modelu w Preferencjach).
+    pub fn release_now(&mut self) {
+        if !self.loaded {
+            return;
+        }
+        let remover = self.remover.clone();
+        self.tasks.spawn(move || remover.release());
+        self.loaded = false;
+        self.idle_since = None;
     }
 
     /// Wołane co klatkę: po [`IDLE_RELEASE`] bez zadań zwalnia model (RMBG-2.0 trzyma ok. 1,7 GB).
@@ -671,6 +699,19 @@ mod tests {
         );
         assert_eq!(err, Err("uszkodzony model"));
         assert_eq!(cpu_only.into_inner(), 7);
+    }
+
+    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[test]
+    fn wspoldzielone_srodowisko_ort() {
+        let a = ort_env().unwrap();
+        let b = ort_env().unwrap();
+        assert!(std::ptr::eq(a, b));
+        // Kolejne próby otwarcia sesji współdzielą jedno środowisko procesu (bez błędu ponownego ort::init).
+        let e1 = open_ort_session(Path::new("/nie/istnieje-1.onnx"), true, false).err().unwrap();
+        let e2 = open_ort_session(Path::new("/nie/istnieje-2.onnx"), false, true).err().unwrap();
+        assert!(!e1.contains("only one environment"), "{e1}");
+        assert!(!e2.contains("only one environment"), "{e2}");
     }
 
     #[test]

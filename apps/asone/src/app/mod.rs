@@ -1173,11 +1173,18 @@ impl AsOneApp {
         }
         if let Some(new) = prefs.apply {
             let enabled_hover = !self.settings.auto_paste_on_hover && new.auto_paste_on_hover;
+            let release_ai = self.settings.ai_gpu != new.ai_gpu
+                || self.settings.ai_model != new.ai_model
+                || self.settings.ai_path_14 != new.ai_path_14
+                || self.settings.ai_path_20 != new.ai_path_20;
             self.settings = new;
             crate::i18n::set_language(self.settings.language);
             if enabled_hover {
                 self.auto_paste_paused_session = false;
                 self.hover_ignored_clip = None;
+            }
+            if release_ai {
+                self.ai.release_now();
             }
             self.apply_view_settings(&ctx);
         }

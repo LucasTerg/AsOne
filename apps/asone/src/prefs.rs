@@ -172,6 +172,14 @@ fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.end_row();
 }
 
+fn row_enabled(ui: &mut Ui, enabled: bool, label: &str, add: impl FnOnce(&mut Ui)) {
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.label(label);
+    });
+    ui.add_enabled_ui(enabled, add);
+    ui.end_row();
+}
+
 /// Wspólny przełącznik akceleracji GPU dla lokalnych modeli ONNX (RMBG, LaMa, waifu2x).
 fn gpu_accel_row(ui: &mut Ui, s: &mut Settings) {
     let pal = theme::p();
@@ -639,45 +647,44 @@ fn upscale_page(ui: &mut Ui, s: &mut Settings) {
     ui.checkbox(&mut s.waifu2x_enabled, egui::RichText::new(t!("Używam waifu2x")).strong())
         .on_hover_text(t!("Odznacz („nie używam”): znikają wszystkie opcje waifu2x – zakładka w „Narzędziach AI” i pozycja w menu zdjęcia."));
     ui.add_space(6.0);
-    ui.add_enabled_ui(s.waifu2x_enabled, |ui| {
-        egui::Grid::new("prefs_w2x").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
-            row(ui, t!("Rodzaj"), |ui| {
-                ui.horizontal(|ui| {
-                    for style in Style::ALL {
-                        ui.radio_value(&mut s.waifu2x_style, style, style.label());
-                    }
-                });
+    let w2x_on = s.waifu2x_enabled;
+    egui::Grid::new("prefs_w2x").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
+        row_enabled(ui, w2x_on, t!("Rodzaj"), |ui| {
+            ui.horizontal(|ui| {
+                for style in Style::ALL {
+                    ui.radio_value(&mut s.waifu2x_style, style, style.label());
+                }
             });
-            row(ui, t!("Skala"), |ui| {
-                ui.horizontal(|ui| {
-                    for scale in [2u32, 4] {
-                        ui.radio_value(&mut s.waifu2x_scale, scale, format!("{scale}×"));
-                    }
-                });
-            });
-            row(ui, t!("Odszumianie"), |ui| {
-                egui::ComboBox::from_id_salt("prefs_w2x_noise").selected_text(noise_label(s.waifu2x_noise)).show_ui(ui, |ui| {
-                    for n in NOISE_LEVELS {
-                        ui.selectable_value(&mut s.waifu2x_noise, n, noise_label(n));
-                    }
-                });
-            });
-            row(ui, t!("Modele"), |ui| {
-                ui.vertical(|ui| {
-                    let dir = models_dir();
-                    let count = std::fs::read_dir(&dir).map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "onnx")).count()).unwrap_or(0);
-                    ui.small(t!("{dir} (pobrane warianty: {count})", dir = dir.display(), count = count));
-                    ui.horizontal_wrapped(|ui| {
-                        ui.hyperlink_to(egui::RichText::new("unlimited.waifu2x.net").small(), "https://unlimited.waifu2x.net/");
-                        ui.small("·");
-                        ui.hyperlink_to(egui::RichText::new(t!("projekt nunif (MIT)")).small(), "https://github.com/nagadomi/nunif");
-                    });
-                });
-            });
-            if crate::ai::AVAILABLE {
-                gpu_accel_row(ui, s);
-            }
         });
+        row_enabled(ui, w2x_on, t!("Skala"), |ui| {
+            ui.horizontal(|ui| {
+                for scale in [2u32, 4] {
+                    ui.radio_value(&mut s.waifu2x_scale, scale, format!("{scale}×"));
+                }
+            });
+        });
+        row_enabled(ui, w2x_on, t!("Odszumianie"), |ui| {
+            egui::ComboBox::from_id_salt("prefs_w2x_noise").selected_text(noise_label(s.waifu2x_noise)).show_ui(ui, |ui| {
+                for n in NOISE_LEVELS {
+                    ui.selectable_value(&mut s.waifu2x_noise, n, noise_label(n));
+                }
+            });
+        });
+        row_enabled(ui, w2x_on, t!("Modele"), |ui| {
+            ui.vertical(|ui| {
+                let dir = models_dir();
+                let count = std::fs::read_dir(&dir).map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "onnx")).count()).unwrap_or(0);
+                ui.small(t!("{dir} (pobrane warianty: {count})", dir = dir.display(), count = count));
+                ui.horizontal_wrapped(|ui| {
+                    ui.hyperlink_to(egui::RichText::new("unlimited.waifu2x.net").small(), "https://unlimited.waifu2x.net/");
+                    ui.small("·");
+                    ui.hyperlink_to(egui::RichText::new(t!("projekt nunif (MIT)")).small(), "https://github.com/nagadomi/nunif");
+                });
+            });
+        });
+        if crate::ai::AVAILABLE {
+            gpu_accel_row(ui, s);
+        }
     });
     ui.add_space(10.0);
     if ui.button(t!("Przywróć domyślne")).clicked() {
