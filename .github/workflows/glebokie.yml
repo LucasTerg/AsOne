@@ -31,7 +31,8 @@ jobs:
         env:
           # Testy zmiany nazw działają na prawdziwych plikach w katalogu tymczasowym.
           MIRIFLAGS: -Zmiri-disable-isolation
-        run: cargo miri test -p asone-core --no-default-features --locked -- naming:: rename:: edits::
+        run: |
+          cargo miri test -p asone-core --no-default-features --locked -- naming:: rename:: edits::
 
   fuzz:
     name: Fuzzing ${{ matrix.target }}
