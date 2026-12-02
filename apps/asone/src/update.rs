@@ -2,8 +2,10 @@
 //!
 //! Gdy AsOne działa jako AppImage (zmienna `APPIMAGE` od środowiska AppImage), sprawdza najnowsze
 //! wydanie na GitHubie, pobiera nowy plik AppImage dla tej samej architektury, weryfikuje sumę
-//! SHA-256 z `SHA256SUMS.txt` z wydania i podmienia plik **pod tą samą ścieżką** – skróty w menu
-//! (KDE trzyma w pamięci ścieżkę z pliku .desktop), skróty Steam i na pulpicie dalej działają.
+//! SHA-256 z `SHA256SUMS.txt` z wydania i zapisuje go w tym samym katalogu. Gdy nazwa pliku ma numer
+//! wersji (`AsOne-0.1.29-x86_64.AppImage`), nowy plik dostaje nazwę nowego wydania, stary znika,
+//! a wpis w menu (`io.github.lucasterg.AsOne.desktop`) i skróty na pulpicie od razu wskazują nowy
+//! plik; pamięć menu KDE jest odświeżana (`kbuildsycoca6`). Nazwy bez numeru (np. z AM) zostają.
 //! Działająca kopia czyta ze starego pliku do zamknięcia – „Uruchom ponownie” startuje nową.
 //! AppImage ma też wbudowaną informację o aktualizacji (zsync) dla AppImageUpdate / GearLever.
 
@@ -85,6 +87,81 @@ fn release_from(json: &Value) -> Result<Release, String> {
 }
 
 /// Plik tymczasowy pobierania: ukryty, obok AppImage (ten sam system plików – podmiana jest atomowa).
+/// Plik po aktualizacji: nazwa z numerem wersji (`AsOne-0.1.19-x86_64.appimage`) → nazwa nowego
+/// wydania; inne nazwy (bez numeru, np. instalacja przez AM) zostają bez zmian.
+fn updated_path(current: &Path, new_name: &str) -> PathBuf {
+    let name = current.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut parts = name.splitn(3, '-');
+    let versioned = match (parts.next(), parts.next(), parts.next()) {
+        (Some(app), Some(ver), Some(_)) => {
+            app.eq_ignore_ascii_case("asone") && ver.contains('.') && ver.chars().all(|c| c.is_ascii_digit() || c == '.')
+        }
+        _ => false,
+    };
+    if versioned { current.with_file_name(new_name) } else { current.to_path_buf() }
+}
+
+const DESK_ID: &str = "io.github.lucasterg.AsOne";
+
+/// Treść pliku .desktop z `Exec=` przestawionym ze starej ścieżki AppImage na nową;
+/// `None`, gdy wpis wskazuje gdzie indziej (albo nowej ścieżki nie da się bezpiecznie zapisać w `Exec=`).
+fn rewrite_exec(desktop: &str, old: &Path, new: &Path) -> Option<String> {
+    let (old, new) = (old.to_str()?, new.to_str()?);
+    if new.contains(['"', '`', '$', '\\', '%', '\n']) {
+        return None;
+    }
+    let mut changed = false;
+    let mut out = String::with_capacity(desktop.len() + 16);
+    for line in desktop.lines() {
+        let points_to_old = line.strip_prefix("Exec=").map(|cmd| cmd.trim_start().trim_start_matches('"')).and_then(|cmd| cmd.strip_prefix(old)).is_some_and(|rest| rest.is_empty() || rest.starts_with(['"', ' ']));
+        if points_to_old {
+            changed = true;
+            out.push_str(&format!("Exec=\"{new}\" %F"));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    changed.then_some(out)
+}
+
+/// Wpis w menu i skróty na pulpicie wskazujące stary plik → nowy; potem odświeżenie menu (KDE i inne).
+fn update_desktop_entries(old: &Path, new: &Path) {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return };
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
+    let apps = data.join("applications");
+    let mut files = vec![apps.join(format!("{DESK_ID}.desktop"))];
+    for dir in [home.join("Desktop"), home.join("Pulpit")] {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            files.extend(entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "desktop")));
+        }
+    }
+    let mut menu_changed = false;
+    for file in files {
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let Some(updated) = rewrite_exec(&text, old, new) else { continue };
+        let tmp = file.with_extension("desktop.tmp");
+        if std::fs::write(&tmp, updated).is_ok() && std::fs::rename(&tmp, &file).is_ok() {
+            menu_changed |= file.starts_with(&apps);
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    if menu_changed {
+        let quiet = |cmd: &str, args: &[&std::ffi::OsStr]| {
+            let _ = std::process::Command::new(cmd)
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        };
+        quiet("update-desktop-database", &[apps.as_os_str()]);
+        // KDE trzyma menu w pamięci podręcznej (ksycoca) – bez tego potrafi uruchamiać starą ścieżkę.
+        quiet("kbuildsycoca6", &[]);
+        quiet("kbuildsycoca5", &[]);
+    }
+}
+
 fn part_path(current: &Path) -> PathBuf {
     let name = current.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "AsOne.AppImage".into());
     current.with_file_name(format!(".{name}.part"))
@@ -93,7 +170,7 @@ fn part_path(current: &Path) -> PathBuf {
 /// Pobiera nowy AppImage, sprawdza SHA-256 i podmienia plik pod tą samą ścieżką (zwraca ją).
 /// `progress` – 0–1000.
 pub fn install(release: &Release, current: &Path, progress: &AtomicU32) -> Result<PathBuf, String> {
-    let target = current.to_path_buf();
+    let target = updated_path(current, &release.appimage_name);
     let part = part_path(current);
     let result = (|| -> Result<(), String> {
         let mut resp = agent()
@@ -146,6 +223,11 @@ pub fn install(release: &Release, current: &Path, progress: &AtomicU32) -> Resul
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
+    if target != current {
+        // Nowa nazwa: menu i skróty od razu na nowy plik, stary znika (działająca kopia czyta go do zamknięcia).
+        update_desktop_entries(current, &target);
+        let _ = std::fs::remove_file(current);
+    }
     progress.store(1000, Ordering::Relaxed);
     Ok(target)
 }
@@ -160,6 +242,56 @@ fn expected_sum(sums: &str, name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// Na żywo: plik z numerem wersji → nowa nazwa, stary znika, wpis w menu przestawiony.
+    /// `cargo test -p asone zmiana_nazwy_na_zywo -- --ignored --test-threads=1` (zmienia HOME procesu testów)
+    #[test]
+    #[ignore = "pobiera najnowsze wydanie z GitHuba i zmienia HOME"]
+    fn zmiana_nazwy_na_zywo() {
+        let release = release_from(&latest_json().unwrap()).unwrap();
+        let home = std::env::temp_dir().join(format!("asone-rename-{}", std::process::id()));
+        let apps = home.join(".local/share/applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let current = home.join("AsOne-0.1.19-x86_64.appimage");
+        std::fs::write(&current, b"stara wersja").unwrap();
+        let desk = apps.join("io.github.lucasterg.AsOne.desktop");
+        std::fs::write(&desk, format!("[Desktop Entry]\nName=AsOne\nExec=\"{}\" %F\n", current.display())).unwrap();
+        // SAFETY: test uruchamiany pojedynczo (--test-threads=1), nic równolegle nie czyta środowiska.
+        unsafe {
+            std::env::set_var("HOME", &home);
+            std::env::remove_var("XDG_DATA_HOME");
+        }
+        let path = install(&release, &current, &AtomicU32::new(0)).unwrap();
+        assert_eq!(path, home.join(&release.appimage_name));
+        assert!(path.is_file() && !current.exists(), "nowy plik jest, starego nie ma");
+        let text = std::fs::read_to_string(&desk).unwrap();
+        assert!(text.contains(&format!("Exec=\"{}\" %F", path.display())), "{text}");
+        eprintln!("{} → {}\n{text}", current.display(), path.display());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn nazwa_po_aktualizacji() {
+        let new = "AsOne-0.1.30-x86_64.AppImage";
+        assert_eq!(updated_path(Path::new("/d/AsOne-0.1.19-x86_64.appimage"), new), Path::new("/d/AsOne-0.1.30-x86_64.AppImage"));
+        assert_eq!(updated_path(Path::new("/d/asone-0.1.29-x86_64.AppImage"), new), Path::new("/d/AsOne-0.1.30-x86_64.AppImage"));
+        for keep in ["/opt/asone/asone", "/d/AsOne.AppImage", "/d/AsOne-test-x86_64.appimage", "/d/Moje-AsOne-0.1.2.AppImage"] {
+            assert_eq!(updated_path(Path::new(keep), new), Path::new(keep), "{keep}");
+        }
+    }
+
+    #[test]
+    fn wpis_w_menu_na_nowy_plik() {
+        let (old, new) = (Path::new("/d/AsOne-0.1.19-x86_64.appimage"), Path::new("/d/AsOne-0.1.30-x86_64.AppImage"));
+        let desk = "[Desktop Entry]\nName=AsOne\nExec=\"/d/AsOne-0.1.19-x86_64.appimage\" %F\nIcon=io.github.lucasterg.AsOne\n";
+        let out = rewrite_exec(desk, old, new).unwrap();
+        assert!(out.contains("Exec=\"/d/AsOne-0.1.30-x86_64.AppImage\" %F\n"), "{out}");
+        assert!(out.contains("Icon=io.github.lucasterg.AsOne\n"));
+        assert!(rewrite_exec("Exec=/d/AsOne-0.1.19-x86_64.appimage %F\n", old, new).is_some(), "bez cudzysłowu");
+        assert!(rewrite_exec("Exec=\"/inny/AsOne.AppImage\" %F\n", old, new).is_none(), "inny plik");
+        assert!(rewrite_exec("Exec=\"/d/AsOne-0.1.19-x86_64.appimage.bak\" %F\n", old, new).is_none(), "tylko pełna ścieżka");
+        assert!(rewrite_exec(desk, old, Path::new("/d/z$/AsOne.AppImage")).is_none(), "niebezpieczna ścieżka");
+    }
+
     use super::*;
 
     #[test]

@@ -81,7 +81,8 @@
 Progressive JPEG bez metadanych.</span><span class="en">Product photos for the web: crop, margins,
 white background, file names, metadata-free progressive JPEG.</span></p>
 <p><a class="button big" href="app/"><span class="pl">Otwórz w przeglądarce</span><span class="en">Open in the browser</span></a>
-<small><span class="pl">WebGPU albo WebGL2</span><span class="en">WebGPU or WebGL2</span></small></p>
+<small><span class="pl">WebGPU albo WebGL2</span><span class="en">WebGPU or WebGL2</span></small>
+<a class="button" href="promo/"><span class="pl">▶ Zobacz film</span><span class="en">▶ Watch the film</span></a></p>
 <h2><span class="pl">Pobierz – wersja @VERSION@</span><span class="en">Download – version @VERSION@</span></h2>
 <div id="mine" hidden>
   <p><a class="button big" id="mine-link" href="#"></a></p>

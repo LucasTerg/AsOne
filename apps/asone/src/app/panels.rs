@@ -661,6 +661,12 @@ impl AsOneApp {
                                         crate::platform::open_url("https://github.com/LucasTerg/AsOne");
                                     }
                                 });
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(t!("Film:")).strong());
+                                    if ui.link("asone.lmk.one/promo").on_hover_text(t!("Otwórz film w przeglądarce")).clicked() {
+                                        crate::platform::open_url(&crate::platform::promo_url());
+                                    }
+                                });
                                 ui.add_space(6.0);
                                 ui.separator();
                                 ui.add_space(4.0);

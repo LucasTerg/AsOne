@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "asone"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "arboard",
  "asone-core",
@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "asone-cli"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "asone-core",
  "base64 0.22.1",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "asone-core"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "avif-decode",
  "deunicode",

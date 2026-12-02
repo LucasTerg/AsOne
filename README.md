@@ -23,6 +23,7 @@ Najnowsza wersja – wybierz swój system:
 
 Wszystkie pliki i wcześniejsze wersje: [Releases](https://github.com/LucasTerg/AsOne/releases).
 Strona <https://asone.lmk.one/> sama rozpoznaje system i podsuwa właściwy plik.
+Film o programie (w przeglądarce): <https://asone.lmk.one/promo/>.
 
 ![AsOne: lista zdjęć, otwarte zdjęcie po usunięciu tła i kadrowaniu, panel narzędzi](docs/screenshots/edytor.png)
 

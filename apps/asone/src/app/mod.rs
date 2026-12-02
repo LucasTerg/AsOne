@@ -813,6 +813,7 @@ impl AsOneApp {
             }
             MenuAction::Shortcuts => self.dialogs.shortcuts = true,
             MenuAction::About => self.dialogs.about = true,
+            MenuAction::PromoFilm => crate::platform::open_url(&crate::platform::promo_url()),
             MenuAction::CheckUpdates => {
                 #[cfg(not(target_arch = "wasm32"))]
                 if crate::update::appimage_path().is_some() {

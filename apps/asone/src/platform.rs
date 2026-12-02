@@ -769,6 +769,11 @@ pub fn desktop_prefers_dark() -> Option<bool> {
     read("ReadOne").or_else(|| read("Read")).map(|scheme| scheme == 1)
 }
 
+/// Film promocyjny na stronie (WebGPU) – w języku interfejsu.
+pub fn promo_url() -> String {
+    format!("https://asone.lmk.one/promo/?lang={}", if crate::i18n::is_english() { "en" } else { "pl" })
+}
+
 pub fn open_url(url: &str) {
     #[cfg(not(target_arch = "wasm32"))]
     {

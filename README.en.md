@@ -25,6 +25,7 @@ Latest version – pick your system:
 
 All files and earlier versions: [Releases](https://github.com/LucasTerg/AsOne/releases).
 <https://asone.lmk.one/> detects your system and offers the right file.
+A short film about AsOne (in the browser): <https://asone.lmk.one/promo/?lang=en>.
 
 The Linux builds need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Linux Mint 21 and later). The
 AppImage updates itself (Help › Check for updates) and carries update information for

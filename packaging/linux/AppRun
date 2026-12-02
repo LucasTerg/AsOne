@@ -39,6 +39,10 @@ integrate() {
       rm -f "$tmp"
     elif mv -f "$tmp" "$apps/$DESK_ID.desktop" 2>/dev/null; then
       command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps" >/dev/null 2>&1
+      # KDE trzyma menu w pamięci podręcznej – odświeżenie w tle, żeby menu uruchamiało nową ścieżkę.
+      for k in kbuildsycoca6 kbuildsycoca5; do
+        command -v "$k" >/dev/null 2>&1 && { "$k" >/dev/null 2>&1 & break; }
+      done
     else
       rm -f "$tmp"
     fi

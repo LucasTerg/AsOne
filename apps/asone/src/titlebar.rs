@@ -10,6 +10,7 @@ use crate::theme::{self, ThemeKind};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MenuAction {
+    PromoFilm,
     AddFiles,
     AddFolder,
     Export,
@@ -281,6 +282,9 @@ fn menu_contents(index: usize, ui: &mut Ui, settings: &Settings, state: MenuStat
         _ => {
             if item(ui, t!("Skróty klawiszowe"), "F1") {
                 out.push(MenuAction::Shortcuts);
+            }
+            if item(ui, t!("Film o programie"), "") {
+                out.push(MenuAction::PromoFilm);
             }
             if cfg!(not(target_arch = "wasm32")) && item(ui, t!("Sprawdź aktualizacje…"), "") {
                 out.push(MenuAction::CheckUpdates);

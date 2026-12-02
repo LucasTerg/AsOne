@@ -479,6 +479,7 @@ impl Viewer<'_> {
                         self.actions.push(Action::AddFolder);
                     }
                     ui.add_space(24.0);
+                    ui.hyperlink_to(t!("Film o programie"), crate::platform::promo_url());
                     ui.hyperlink_to(t!("Witryna AsOne"), "https://asone.lmk.one/");
                     ui.hyperlink_to(t!("Kod i wydania (GitHub)"), "https://github.com/LucasTerg/AsOne");
                 });
