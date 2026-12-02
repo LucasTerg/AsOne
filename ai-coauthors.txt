@@ -3,3 +3,5 @@
 #
 # <początek hasha commita>  <Firma> | <Model>
 7c4ef07  Google | Gemini
+be155aa  Google | Gemini 4 Neon
+9a076c0  Google | Gemini 4 Neon
