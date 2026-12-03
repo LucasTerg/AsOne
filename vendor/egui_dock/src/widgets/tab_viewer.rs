@@ -130,6 +130,17 @@ pub trait TabViewer {
     fn overflow_button_tooltip(&self) -> Option<String> {
         None
     }
+
+    /// [AsOne] Optional width-aware title formatter used when a tab has an exact layout width.
+    /// Returning `Some(text)` replaces default end truncation.
+    fn fit_title(
+        &mut self,
+        _tab: &mut Self::Tab,
+        _ui: &Ui,
+        _max_width: f32,
+    ) -> Option<WidgetText> {
+        None
+    }
 }
 
 /// Determines what happens to a tab when a user attempts to close it.

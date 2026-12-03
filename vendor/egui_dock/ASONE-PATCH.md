@@ -13,7 +13,7 @@ Zmiany w stosunku do oryginału:
 
 2. **Elastyczna szerokość zakładek, lista nadmiarowych zakładek (`»`) i kontrastowy pasek przewijania:**
    - `TabViewer::tab_width_bounds(&self, tab) -> Option<(f32, f32)>` – górny limit szerokości oraz proporcjonalne zwężanie zakładek do szerokości minimalnej (z ucinaniem z `…`) przed pojawieniem się przewijania;
-   - `TabViewer::popup_title` i `TabViewer::overflow_button_tooltip` + przycisk `»` po prawej stronie przepełnionego paska zakładek (otwierający listę wszystkich zakładek liścia) oraz automatyczne przewijanie paska przy zmianie aktywnej zakładki;
+   - `TabViewer::popup_title`, `TabViewer::overflow_button_tooltip` i `TabViewer::fit_title` + przycisk `»` po prawej stronie przepełnionego paska zakładek (otwierający listę wszystkich zakładek liścia) oraz automatyczne przewijanie paska przy zmianie aktywnej zakładki;
    - `TabBarStyle::{right_padding, scroll_bar_bg_fill, scroll_bar_handle_fill, scroll_bar_handle_active_fill, scroll_bar_handle_stroke}` – odstęp od sąsiedniego panelu, klikalne korytko paska przewijania oraz kontrastowy uchwyt z obwódką `1 px`.
 
 Miejsca zmian oznaczone komentarzem `[AsOne]` oraz polem `DockArea::tab_bar_bottom`.
