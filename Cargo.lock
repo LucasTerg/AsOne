@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "asone"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "arboard",
  "asone-core",
@@ -298,6 +298,7 @@ dependencies = [
  "pollster 0.4.0",
  "rayon",
  "rfd",
+ "ron",
  "serde",
  "serde_json",
  "sha2",
@@ -315,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "asone-cli"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "asone-core",
  "base64 0.22.1",
@@ -330,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "asone-core"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "avif-decode",
  "deunicode",

@@ -458,17 +458,18 @@ impl Viewer<'_> {
         let pal = theme::p();
         let avail = ui.available_size();
         let gap = 16.0;
-        let side = ((avail.x - 3.0 * gap) / 2.0).clamp(96.0, 220.0);
-        let row = Rect::from_center_size(ui.max_rect().center(), vec2(2.0 * side + gap, side));
-        let tiles = [
-            (Rect::from_min_size(row.min, vec2(side, side)), t!("Dodaj\nzdjęcia"), Action::AddFiles, true),
-            (
-                Rect::from_min_size(row.min + vec2(side + gap, 0.0), vec2(side, side)),
-                t!("Dodaj\nfolder"),
-                Action::AddFolder,
-                false,
-            ),
-        ];
+        // Telefon w pionie: kafle jeden pod drugim na całą szerokość; w poziomie – obok siebie.
+        let (first, second, side) = if avail.y > avail.x * 1.05 {
+            let w = (avail.x - 2.0 * gap).clamp(140.0, 420.0);
+            let h = ((avail.y - 3.0 * gap) / 2.0).clamp(96.0, 200.0);
+            let col = Rect::from_center_size(ui.max_rect().center(), vec2(w, 2.0 * h + gap));
+            (Rect::from_min_size(col.min, vec2(w, h)), Rect::from_min_size(col.min + vec2(0.0, h + gap), vec2(w, h)), h)
+        } else {
+            let side = ((avail.x - 3.0 * gap) / 2.0).clamp(96.0, 220.0);
+            let row = Rect::from_center_size(ui.max_rect().center(), vec2(2.0 * side + gap, side));
+            (Rect::from_min_size(row.min, vec2(side, side)), Rect::from_min_size(row.min + vec2(side + gap, 0.0), vec2(side, side)), side)
+        };
+        let tiles = [(first, t!("Dodaj\nzdjęcia"), Action::AddFiles, true), (second, t!("Dodaj\nfolder"), Action::AddFolder, false)];
         for (rect, label, action, primary) in tiles {
             let response = ui.interact(rect, ui.id().with(label), Sense::click());
             let fill = match (primary, response.hovered() || response.is_pointer_button_down_on()) {
@@ -503,60 +504,84 @@ impl Viewer<'_> {
             self.start_screen_compact(ui);
             return;
         }
-        let pal = theme::p();
         let drop_hint = if cfg!(target_os = "android") {
             t!("Dodaj zdjęcia z Galerii albo Plików – „Dodaj zdjęcia…”")
         } else {
             t!("Przeciągnij tutaj zdjęcia (JPG, PNG, WebP, AVIF, TIFF, BMP) albo cały folder")
         };
+        let narrow = crate::app::narrow_layout(ui.ctx());
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(28.0);
+            if narrow {
+                // Wąskie okno w pionie: przyciski na całą szerokość, pod nimi reszta.
+                ui.horizontal_top(|ui| {
+                    ui.add_space(20.0);
+                    ui.vertical(|ui| {
+                        let w = (ui.available_width() - 20.0).max(160.0);
+                        ui.set_width(w);
+                        self.start_buttons(ui, w);
+                        ui.add_space(20.0);
+                        self.start_info(ui, drop_hint);
+                    });
+                });
+                return;
+            }
             ui.horizontal_top(|ui| {
                 ui.add_space(28.0);
                 // Lewa kolumna: najważniejsze przyciski i odnośniki.
                 ui.vertical(|ui| {
                     ui.set_width(180.0);
-                    let primary = egui::Button::new(egui::RichText::new(t!("Dodaj zdjęcia…")).strong().color(pal.on_accent))
-                        .fill(pal.accent)
-                        .min_size(vec2(176.0, 32.0));
-                    if crate::platform::CAN_PICK_FILES && ui.add(primary).clicked() {
-                        self.actions.push(Action::AddFiles);
-                    }
-                    ui.add_space(4.0);
-                    if crate::platform::CAN_ADD_FOLDER && ui.add(egui::Button::new(t!("Dodaj folder…")).min_size(vec2(176.0, 32.0))).clicked() {
-                        self.actions.push(Action::AddFolder);
-                    }
-                    ui.add_space(24.0);
-                    ui.hyperlink_to(t!("Film o programie"), crate::platform::promo_url());
-                    ui.hyperlink_to(t!("Witryna AsOne"), "https://asone.lmk.one/");
-                    ui.hyperlink_to(t!("Kod i wydania (GitHub)"), "https://github.com/LucasTerg/AsOne");
+                    self.start_buttons(ui, 176.0);
                 });
                 ui.add_space(36.0);
                 // Prawa kolumna: nazwa programu i ostatnio otwierane foldery.
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("AsOne").size(24.0).strong().color(pal.text));
-                    ui.colored_label(pal.text_dim, t!("Zdjęcia produktowe do internetu: kadr, marginesy, białe tło, nazwy plików."));
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(t!("Ostatnie")).size(17.0).strong().color(pal.text));
-                    ui.add_space(6.0);
-                    let folders = self.settings.recent_folders.clone();
-                    if folders.is_empty() || !crate::platform::CAN_PICK_FOLDER {
-                        ui.colored_label(pal.text_dim, t!("Tu pojawią się ostatnio otwierane foldery ze zdjęciami."));
-                    } else {
-                        ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for dir in &folders {
-                                self.recent_card(ui, dir);
-                            }
-                        });
-                    }
-                    ui.add_space(18.0);
-                    ui.colored_label(pal.text_dim, drop_hint);
-                });
+                ui.vertical(|ui| self.start_info(ui, drop_hint));
             });
         });
+    }
+
+    /// Ekran startowy: Dodaj zdjęcia, Dodaj folder i odnośniki (przyciski o szerokości `width`).
+    fn start_buttons(&mut self, ui: &mut Ui, width: f32) {
+        let pal = theme::p();
+        let primary = egui::Button::new(egui::RichText::new(t!("Dodaj zdjęcia…")).strong().color(pal.on_accent))
+            .fill(pal.accent)
+            .min_size(vec2(width, 32.0));
+        if crate::platform::CAN_PICK_FILES && ui.add(primary).clicked() {
+            self.actions.push(Action::AddFiles);
+        }
+        ui.add_space(4.0);
+        if crate::platform::CAN_ADD_FOLDER && ui.add(egui::Button::new(t!("Dodaj folder…")).min_size(vec2(width, 32.0))).clicked() {
+            self.actions.push(Action::AddFolder);
+        }
+        ui.add_space(24.0);
+        ui.hyperlink_to(t!("Film o programie"), crate::platform::promo_url());
+        ui.hyperlink_to(t!("Witryna AsOne"), "https://asone.lmk.one/");
+        ui.hyperlink_to(t!("Kod i wydania (GitHub)"), "https://github.com/LucasTerg/AsOne");
+    }
+
+    /// Ekran startowy: nazwa programu, ostatnio otwierane foldery i podpowiedź.
+    fn start_info(&mut self, ui: &mut Ui, drop_hint: &str) {
+        let pal = theme::p();
+        ui.label(egui::RichText::new("AsOne").size(24.0).strong().color(pal.text));
+        ui.colored_label(pal.text_dim, t!("Zdjęcia produktowe do internetu: kadr, marginesy, białe tło, nazwy plików."));
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(t!("Ostatnie")).size(17.0).strong().color(pal.text));
+        ui.add_space(6.0);
+        let folders = self.settings.recent_folders.clone();
+        if folders.is_empty() || !crate::platform::CAN_PICK_FOLDER {
+            ui.colored_label(pal.text_dim, t!("Tu pojawią się ostatnio otwierane foldery ze zdjęciami."));
+        } else {
+            ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
+            ui.horizontal_wrapped(|ui| {
+                for dir in &folders {
+                    self.recent_card(ui, dir);
+                }
+            });
+        }
+        ui.add_space(18.0);
+        ui.colored_label(pal.text_dim, drop_hint);
     }
 
     /// Kafelek folderu z „Ostatnich”: miniatura pierwszego zdjęcia, nazwa, ścieżka, liczba zdjęć.

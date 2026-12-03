@@ -192,6 +192,8 @@ pub struct AsOneApp {
     toast: Option<(String, bool, Instant)>,
     /// Prawy panel: „Narzędzia” albo „Metadane”.
     inspector_tab: InspectorTab,
+    /// Wąskie okno (telefon w pionie): panel Narzędzia/Metadane zwinięty do samego paska.
+    inspector_collapsed: bool,
     /// Android: zdjęcia z okna wyboru, zanim przyjdzie koniec wyboru.
     #[cfg(target_os = "android")]
     android_picked: Vec<ImageSource>,
@@ -236,6 +238,13 @@ pub(crate) enum AiTool {
     Replicate,
 }
 
+/// Wąskie okno w pionie (telefon trzymany pionowo, zwężone okno): panel Narzędzia/Metadane
+/// idzie na dół pod zdjęcie, a ekran startowy układa przyciski jeden pod drugim.
+pub(crate) fn narrow_layout(ctx: &egui::Context) -> bool {
+    let r = ctx.content_rect();
+    r.width() < 760.0 && r.height() > r.width() * 1.05
+}
+
 /// Układ startowy: „Opcje listy” nad „Listą plików”; zdjęcia otwierają się obok (po prawej).
 /// Telefon: wszystko jako zakładki na jednym pasku (bez wąskich kolumn).
 fn default_dock() -> DockState<AppTab> {
@@ -269,7 +278,8 @@ impl AsOneApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = &cc.egui_ctx;
         #[allow(unused_mut)]
-        let mut settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, STORAGE_KEY)).unwrap_or_default();
+        let mut settings: Settings =
+            cc.storage.and_then(|s| s.get_string(STORAGE_KEY)).map(|text| crate::settings::settings_from_ron(&text)).unwrap_or_default();
         crate::i18n::set_language(settings.language);
         if settings.hf_token.trim().is_empty() {
             if let Ok(tok) = std::env::var("HF_TOKEN") {
@@ -347,6 +357,7 @@ impl AsOneApp {
             dialogs: Dialogs::default(),
             toast: None,
             inspector_tab: InspectorTab::default(),
+            inspector_collapsed: false,
             #[cfg(target_os = "android")]
             android_picked: Vec::new(),
             #[cfg(target_os = "android")]

@@ -571,6 +571,54 @@ impl Default for Settings {
     }
 }
 
+/// Ustawienia z zapisanego tekstu (RON, format eframe), odporne na wartości, których ta wersja nie zna –
+/// np. opcja dodana w nowszej wersji, a potem powrót do starszej. Gdy całość się nie wczyta, każde pole
+/// sprawdzane jest osobno: nieczytelne bierze wartość domyślną, reszta zostaje (wcześniej jeden nieznany
+/// wariant kasował wszystkie ustawienia, a program zapisywał potem same domyślne).
+pub fn settings_from_ron(text: &str) -> Settings {
+    if let Ok(settings) = ron::from_str::<Settings>(text) {
+        return settings;
+    }
+    let Some(fields) = top_level_fields(text) else {
+        return Settings::default();
+    };
+    let ok: Vec<&str> = fields.into_iter().filter(|f| ron::from_str::<Settings>(&format!("({f})")).is_ok()).collect();
+    ron::from_str(&format!("({})", ok.join(","))).unwrap_or_default()
+}
+
+/// Pola struktury RON `(a: 1, b: Wariant, c: (x: 2), d: "tekst, z przecinkiem")` jako osobne fragmenty
+/// `nazwa: wartość` (przecinki tylko na najwyższym poziomie, poza napisami).
+fn top_level_fields(text: &str) -> Option<Vec<&str>> {
+    let body = text.trim();
+    let body = body.strip_prefix('(')?.strip_suffix(')')?;
+    let (mut fields, mut depth, mut start) = (Vec::new(), 0i32, 0usize);
+    let (mut in_str, mut escaped) = (false, false);
+    for (i, c) in body.char_indices() {
+        if in_str {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                fields.push(body[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    fields.push(body[start..].trim());
+    fields.retain(|f| !f.is_empty());
+    Some(fields)
+}
+
 /// Elementy, które można ukryć (Ustawienia › Ukryj).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HideItem {
@@ -998,6 +1046,33 @@ mod tests {
 
         s.reset_section(PrefsSection::Naming);
         assert_eq!(s, Settings::default());
+    }
+
+    #[test]
+    fn nieznana_wartosc_nie_kasuje_reszty() {
+        let mut s = Settings { quality: 77, start_number: 5, check_updates: false, hide_delete_from_disk: true, ..Settings::default() };
+        s.recent_folders = vec!["/zdjęcia, „sklep”".into()];
+        s.list.thumb_size = 160.0;
+        let text = ron::to_string(&s).unwrap();
+        assert_eq!(settings_from_ron(&text), s, "zwykły zapis wczytuje się bez zmian");
+
+        // Wariant z nowszej wersji (np. tryb zakładek, którego ta wersja nie zna) – tylko to pole wraca do domyślnego.
+        let newer = text.replacen("tab_title:Full", "tab_title:Wide", 1);
+        assert_ne!(newer, text);
+        let loaded = settings_from_ron(&newer);
+        assert_eq!(loaded.tab_title, TabTitle::default());
+        assert_eq!((loaded.quality, loaded.start_number), (77, 5));
+        assert!(!loaded.check_updates && loaded.hide_delete_from_disk);
+        assert_eq!(loaded.recent_folders, s.recent_folders);
+        assert_eq!(loaded.list.thumb_size, 160.0);
+
+        // Nieznany wariant w zagnieżdżonej strukturze – wraca tylko ta struktura; nowe pole z nowszej wersji jest pomijane.
+        let nested = text.replacen("view:Thumbnails", "view:Mosaic", 1).replacen("(", "(future_option:Some(3),", 1);
+        let loaded = settings_from_ron(&nested);
+        assert_eq!(loaded.list, ListOptions::default());
+        assert_eq!(loaded.quality, 77);
+
+        assert_eq!(settings_from_ron("to nie są ustawienia"), Settings::default());
     }
 
     fn serde_json_like(text: &str) -> Settings {

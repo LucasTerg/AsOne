@@ -27,6 +27,13 @@ impl AsOneApp {
             .fill(pal.card)
             .inner_margin(egui::Margin::symmetric(10, 8))
             .stroke(egui::Stroke::new(1.0, pal.separator));
+        if super::narrow_layout(ui.ctx()) {
+            // Bez otwartych zdjęć panel pokazywałby tylko podpowiedź – w wąskim oknie miejsce dostaje ekran startowy.
+            if !open.is_empty() {
+                self.inspector_bottom(ui, open, numbering, frame);
+            }
+            return;
+        }
         egui::Panel::right("inspector").exact_size(280.0).resizable(false).frame(frame).show(ui, |ui| {
             // Zakładki panelu: narzędzia edycji albo podgląd metadanych pliku.
             ui.horizontal(|ui| {
@@ -43,6 +50,50 @@ impl AsOneApp {
                 InspectorTab::Tools => self.inspector_contents(ui, open, numbering),
                 InspectorTab::Metadata => self.metadata_panel(ui),
             });
+        });
+    }
+
+    /// Wąskie okno w pionie: zdjęcie u góry, narzędzia w panelu na dole (zmiana wysokości uchwytem,
+    /// zwijanie do samego paska zakładek) – jak w aplikacjach do zdjęć na telefonie.
+    fn inspector_bottom(&mut self, ui: &mut Ui, open: &[DocId], numbering: &HashMap<DocId, (usize, Option<String>)>, frame: egui::Frame) {
+        let height = ui.ctx().content_rect().height();
+        let collapsed = self.inspector_collapsed;
+        let panel = egui::Panel::bottom("inspector_bottom").frame(frame);
+        let panel = if collapsed {
+            panel.resizable(false).exact_size(40.0)
+        } else {
+            panel.resizable(true).default_size(height * 0.4).size_range(160.0..=height * 0.75)
+        };
+        panel.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let toggle = 36.0;
+                let w = (ui.available_width() - toggle - 2.0 * ui.spacing().item_spacing.x) / 2.0;
+                for (tab, label) in [(InspectorTab::Tools, t!("Narzędzia")), (InspectorTab::Metadata, t!("Metadane"))] {
+                    let button = egui::Button::selectable(self.inspector_tab == tab && !collapsed, label).min_size(vec2(w, 28.0));
+                    if ui.add(button).clicked() {
+                        self.inspector_tab = tab;
+                        self.inspector_collapsed = false;
+                    }
+                }
+                let hint = if collapsed { t!("Rozwiń narzędzia") } else { t!("Zwiń narzędzia") };
+                let response = ui.add(egui::Button::new("").min_size(vec2(toggle, 28.0))).on_hover_text(hint);
+                // Strzałka rysowana (bez zależności od znaków w czcionce): ˄ rozwiń, ˅ zwiń.
+                let c = response.rect.center();
+                let dy = if collapsed { -3.0 } else { 3.0 };
+                let stroke = egui::Stroke::new(1.6, theme::p().text);
+                ui.painter().line_segment([c + vec2(-6.0, -dy), c + vec2(0.0, dy)], stroke);
+                ui.painter().line_segment([c + vec2(0.0, dy), c + vec2(6.0, -dy)], stroke);
+                if response.clicked() {
+                    self.inspector_collapsed = !collapsed;
+                }
+            });
+            if !collapsed {
+                ui.separator();
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.inspector_tab {
+                    InspectorTab::Tools => self.inspector_contents(ui, open, numbering),
+                    InspectorTab::Metadata => self.metadata_panel(ui),
+                });
+            }
         });
     }
 

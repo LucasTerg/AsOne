@@ -44,6 +44,8 @@ fast_image_resize = { workspace = true }
 crossbeam-channel = { workspace = true }
 bytemuck = { version = "1.25", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
+# Ten sam format co zapis ustawień w eframe – odporne wczytywanie (settings::settings_from_ron).
+ron = "0.12"
 web-time = "1.1"
 
 # Język systemu (polski → polski interfejs, inny → angielski); w przeglądarce – język przeglądarki.
