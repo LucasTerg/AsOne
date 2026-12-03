@@ -20,6 +20,9 @@ use crate::{
     utils::{fade_visuals, rect_set_size_centered, rect_stroke_box},
 };
 
+/// [AsOne] Horizontal padding inside each tab title on both sides.
+const TAB_X_SPACING: f32 = 8.0;
+
 fn tab_body_id(dock_area_id: Id, path: NodePath, tab_id: Id) -> Id {
     dock_area_id.with((path.surface, "surface")).with(tab_id)
 }
@@ -363,7 +366,7 @@ impl<Tab> DockArea<'_, Tab> {
                 let natural = tab_style
                     .minimum_width
                     .unwrap_or(0.0)
-                    .at_least(galley.size().x + 16.0 + close_w);
+                    .at_least(galley.size().x + 2.0 * TAB_X_SPACING + close_w);
                 specs.push((natural, bounds));
             }
             if fill_tab_bar {
@@ -595,22 +598,35 @@ impl<Tab> DockArea<'_, Tab> {
                 tabs_ui.output_mut(|o| o.cursor_icon = CursorIcon::Grabbing);
             }
 
+            let exact_width = tab_widths.get(tab_index.0).copied();
             let (is_active, label, tab_style, closeable) = {
                 let leaf = self.dock_state[path]
                     .get_leaf_mut()
                     .expect("This node must be a leaf");
                 let style = fade.unwrap_or_else(|| self.style.as_ref().unwrap());
-                let tab_style = tab_viewer.tab_style_override(&leaf.tabs[tab_index.0], &style.tab);
+                let tab = &mut leaf.tabs[tab_index.0];
+                let tab_style = tab_viewer.tab_style_override(tab, &style.tab);
+                let closeable = tab_viewer.is_closeable(tab);
+                let close_w = if self.show_close_buttons && closeable {
+                    Style::TAB_CLOSE_BUTTON_SIZE.min(style.tab_bar.height)
+                } else {
+                    0.0
+                };
+                let label = exact_width
+                    .and_then(|w| {
+                        let max_text = (w - close_w - 2.0 * TAB_X_SPACING).at_least(4.0);
+                        tab_viewer.fit_title(tab, tabs_ui, max_text)
+                    })
+                    .unwrap_or_else(|| tab_viewer.title(tab));
                 (
                     leaf.active == tab_index || is_being_dragged,
-                    tab_viewer.title(&mut leaf.tabs[tab_index.0]),
+                    label,
                     tab_style.unwrap_or(style.tab.clone()),
-                    tab_viewer.is_closeable(&leaf.tabs[tab_index.0]),
+                    closeable,
                 )
             };
 
             let show_close_button = self.show_close_buttons && closeable;
-            let exact_width = tab_widths.get(tab_index.0).copied();
 
             let (response, title_id) = if is_being_dragged {
                 let layer_id = LayerId::new(Order::Tooltip, id);
@@ -624,7 +640,7 @@ impl<Tab> DockArea<'_, Tab> {
                             is_active && Some(path) == focused,
                             is_active,
                             is_being_dragged,
-                            None,
+                            exact_width,
                             show_close_button,
                             fade,
                         )
@@ -1384,7 +1400,7 @@ impl<Tab> DockArea<'_, Tab> {
         fade: Option<&Style>,
     ) -> (Response, Option<Response>) {
         let style = fade.unwrap_or_else(|| self.style.as_ref().unwrap());
-        let x_spacing = 8.0;
+        let x_spacing = TAB_X_SPACING;
         let close_button_size = if show_close_button {
             Style::TAB_CLOSE_BUTTON_SIZE.min(style.tab_bar.height)
         } else {

@@ -213,21 +213,106 @@ pub struct Viewer<'a> {
     pub recent: &'a HashMap<String, RecentPreview>,
 }
 
-/// Maksymalna liczba znaków nazwy pliku na skróconej zakładce (bez prefiksu `#n · `).
-pub const COMPACT_TAB_CHARS: usize = 25;
+/// Dzieli nazwę pliku na część początkową i chronioną końcówkę (`-2-ver2.jpg`, `-13.jpg`,
+/// `-14-ver.jpg`, `-15.jpg` albo ostatnie 4 znaki + rozszerzenie), aby numer i wariant nie znikały
+/// przy skracaniu zakładki.
+pub fn split_preserved_tail(name: &str) -> (&str, &str) {
+    let ext_dot = name
+        .rfind('.')
+        .filter(|&dot| dot > 0 && (2..=6).contains(&(name.len() - dot)) && name[dot + 1..].bytes().all(|b| b.is_ascii_alphanumeric()));
+    let mut tail_start = ext_dot.unwrap_or(name.len());
 
-/// Skraca długą nazwę w środku znakiem `…`, zachowując początek oraz końcówkę (np. `-1.jpg`, `-12-ver2.jpg`).
-pub fn shorten_middle(name: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= max_chars || max_chars < 5 {
-        return name.to_string();
+    // Opcjonalny sufiks wersji (`-ver`, `-ver2`, `_ver3`...).
+    if let Some(sep) = name[..tail_start].rfind(['-', '_'])
+        && sep > 0
+    {
+        let seg = &name[sep + 1..tail_start];
+        if seg.len() >= 3 && seg[..3].eq_ignore_ascii_case("ver") && seg[3..].bytes().all(|b| b.is_ascii_digit()) {
+            tail_start = sep;
+        }
     }
-    let budget = max_chars - 1;
-    let tail_len = budget / 2;
-    let head_len = budget - tail_len;
-    let head: String = chars[..head_len].iter().collect();
-    let tail: String = chars[chars.len() - tail_len..].iter().collect();
-    format!("{}…{}", head.trim_end(), tail.trim_start())
+
+    // Numer kolejności zdjęcia (`-2`, `-13`, `_0014`...).
+    if let Some(sep) = name[..tail_start].rfind(['-', '_'])
+        && sep > 0
+    {
+        let seg = &name[sep + 1..tail_start];
+        if !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) {
+            tail_start = sep;
+        }
+    }
+
+    // Gdy nazwa nie kończy się numerem ani wersją, zachowaj przynajmniej ostatnie 4 znaki przed `.ext`.
+    if tail_start == ext_dot.unwrap_or(name.len())
+        && name[..tail_start].chars().count() >= 8
+        && let Some((idx, _)) = name[..tail_start].char_indices().rev().nth(3)
+    {
+        tail_start = idx;
+    }
+
+    (&name[..tail_start], &name[tail_start..])
+}
+
+/// Dopasowuje etykietę zakładki (`prefix` + `name`) dokładnie do szerokości `max_width` px,
+/// skracając ją w środku znakiem `…` (bez podwójnego wielokropka) z ochroną końcówki pliku.
+pub fn fit_middle_text(prefix: &str, name: &str, max_width: f32, mut measure: impl FnMut(&str) -> f32) -> String {
+    let target = (max_width - 1.0).max(4.0);
+    let full = format!("{prefix}{name}");
+    if measure(&full) <= target {
+        return full;
+    }
+
+    let (head_str, tail) = split_preserved_tail(name);
+    let min_with_tail = format!("{prefix}…{tail}");
+    if measure(&min_with_tail) <= target {
+        let boundaries: Vec<usize> = head_str.char_indices().map(|(i, _)| i).chain(std::iter::once(head_str.len())).collect();
+        let tail_starts_sep = tail.starts_with(['-', '_']);
+        let make_cand = |k: usize| {
+            let mut h = head_str[..boundaries[k]].trim_end();
+            if tail_starts_sep {
+                h = h.trim_end_matches(['-', '_']).trim_end();
+            }
+            format!("{prefix}{h}…{tail}")
+        };
+
+        let (mut lo, mut hi) = (0usize, boundaries.len() - 1);
+        let mut best = min_with_tail;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            let cand = make_cand(mid);
+            if measure(&cand) <= target {
+                best = cand;
+                lo = mid + 1;
+            } else if mid == 0 {
+                break;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return best;
+    }
+
+    // Skrajnie wąski przypadek: zachowaj jak najdłuższą końcówkę, bez kończenia napisu wielokropkiem.
+    let tail_bounds: Vec<usize> = tail.char_indices().map(|(i, _)| i).collect();
+    for &start in tail_bounds.iter().skip(1) {
+        let cand = format!("{prefix}…{}", &tail[start..]);
+        if measure(&cand) <= target {
+            return cand;
+        }
+    }
+
+    prefix.trim_end().to_string()
+}
+
+impl Viewer<'_> {
+    fn photo_title_parts(&self, id: DocId) -> (String, &str) {
+        let raw = self.docs.get(&id).map(|d| d.file_name.as_str()).unwrap_or("?");
+        match self.numbering.get(&id) {
+            Some((n, Some(out))) => (format!("#{n} · "), out.as_str()),
+            Some((n, None)) => (format!("#{n} · "), raw),
+            None => (String::new(), raw),
+        }
+    }
 }
 
 impl egui_dock::TabViewer for Viewer<'_> {
@@ -243,18 +328,13 @@ impl egui_dock::TabViewer for Viewer<'_> {
             AppTab::FileList => t!("Lista plików").into(),
             AppTab::ListTools => t!("Opcje listy").into(),
             AppTab::Photo(id) => {
-                let raw = self.docs.get(id).map(|d| d.file_name.as_str()).unwrap_or("?");
-                match (self.settings.tab_title, self.numbering.get(id)) {
-                    (TabTitle::NumberOnly, Some((n, _))) => format!("#{n}").into(),
-                    (TabTitle::Compact, Some((n, out))) => {
-                        let shown = shorten_middle(out.as_deref().unwrap_or(raw), COMPACT_TAB_CHARS);
-                        format!("#{n} · {shown}").into()
-                    }
-                    (TabTitle::Compact, None) => shorten_middle(raw, COMPACT_TAB_CHARS).into(),
-                    (_, Some((n, Some(out)))) => format!("#{n} · {out}").into(),
-                    (_, Some((n, None))) => format!("#{n} · {raw}").into(),
-                    (_, None) => raw.into(),
+                if self.settings.tab_title == TabTitle::NumberOnly
+                    && let Some((n, _)) = self.numbering.get(id)
+                {
+                    return format!("#{n}").into();
                 }
+                let (prefix, name) = self.photo_title_parts(*id);
+                format!("{prefix}{name}").into()
             }
         }
     }
@@ -264,25 +344,34 @@ impl egui_dock::TabViewer for Viewer<'_> {
             AppTab::FileList => t!("Lista plików").into(),
             AppTab::ListTools => t!("Opcje listy").into(),
             AppTab::Photo(id) => {
-                let name = self.docs.get(id).map(|d| d.file_name.as_str()).unwrap_or("?");
-                match self.numbering.get(id) {
-                    Some((n, Some(out))) => format!("#{n} · {out}").into(),
-                    Some((n, None)) => format!("#{n} · {name}").into(),
-                    None => name.into(),
-                }
+                let (prefix, name) = self.photo_title_parts(*id);
+                format!("{prefix}{name}").into()
             }
         }
     }
 
     fn tab_width_bounds(&self, tab: &AppTab) -> Option<(f32, f32)> {
         match tab {
-            AppTab::Photo(_) if self.settings.tab_title == crate::settings::TabTitle::Compact => Some((96.0, 210.0)),
+            AppTab::Photo(_) if self.settings.tab_title == crate::settings::TabTitle::Compact => Some((152.0, 240.0)),
             _ => None,
         }
     }
 
     fn overflow_button_tooltip(&self) -> Option<String> {
         Some(t!("Wszystkie otwarte zakładki").into())
+    }
+
+    fn fit_title(&mut self, tab: &mut AppTab, ui: &Ui, max_width: f32) -> Option<WidgetText> {
+        match tab {
+            AppTab::Photo(id) if self.settings.tab_title == crate::settings::TabTitle::Compact => {
+                let (prefix, name) = self.photo_title_parts(*id);
+                let fitted = fit_middle_text(&prefix, name, max_width, |s| {
+                    WidgetText::from(s).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button).size().x
+                });
+                Some(fitted.into())
+            }
+            _ => None,
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut AppTab) {
@@ -1157,21 +1246,48 @@ mod tests {
 
     #[test]
     fn skracanie_nazwy_w_srodku_zachowuje_koncowke() {
-        assert_eq!(shorten_middle("Kubek-1.jpg", COMPACT_TAB_CHARS), "Kubek-1.jpg");
-        let s = shorten_middle("Pralka-ladowana-od-frontu-SAMSUNG-WW90T554DAE-1.jpg", COMPACT_TAB_CHARS);
-        assert_eq!(s, "Pralka-ladow…554DAE-1.jpg");
-        assert_eq!(s.chars().count(), COMPACT_TAB_CHARS);
+        let fixed = |s: &str| s.chars().count() as f32 * 6.0;
+        let proportional = |s: &str| {
+            s.chars()
+                .map(|c| match c {
+                    'i' | 'l' | 'j' | '.' | '-' | ' ' => 3.5,
+                    'm' | 'w' | 'M' | 'W' | 'O' | 'T' | 'Q' => 9.0,
+                    _ => 6.2,
+                })
+                .sum::<f32>()
+        };
 
-        // Polskie znaki (UTF-8 wielobajtowe) – bez paniki na granicach bajtów.
-        let pl = shorten_middle("Zażółć-gęślą-jaźń-bardzo-długa-nazwa-produktu-12-ver2.jpg", COMPACT_TAB_CHARS);
-        assert!(pl.starts_with("Zażółć-gęślą"));
+        assert_eq!(fit_middle_text("#1 · ", "Kubek-1.jpg", 200.0, fixed), "#1 · Kubek-1.jpg");
+
+        let vacuum = "Odkurzacz-pioracy-THOMAS-Aquatic-Lynx-z-filtrem-wodnym-i-turboszczotka-2-ver2.jpg";
+        assert_eq!(split_preserved_tail(vacuum).1, "-2-ver2.jpg");
+        for w in [200.0, 160.0, 120.0, 112.0] {
+            for measure in [&fixed as &dyn Fn(&str) -> f32, &proportional] {
+                let s = fit_middle_text("#2 · ", vacuum, w, measure);
+                assert!(measure(&s) <= w, "width {w}: {s}");
+                assert_eq!(s.matches('…').count(), 1, "width {w}: {s}");
+                assert!(!s.ends_with('…'), "width {w}: {s}");
+                assert!(s.ends_with("-2-ver2.jpg"), "width {w}: {s}");
+            }
+        }
+
+        // Skrajnie wąskie okno: końcówka może się skrócić, ale nigdy nie kończy się wielokropkiem.
+        let tiny = fit_middle_text("#2 · ", vacuum, 80.0, fixed);
+        assert!(fixed(&tiny) <= 80.0, "{tiny}");
+        assert!(!tiny.ends_with('…'), "{tiny}");
+        assert!(tiny.ends_with(".jpg"), "{tiny}");
+
+        // Różne warianty końcówek i polskie znaki UTF-8.
+        let s13 = fit_middle_text("#13 · ", "Bardzo-dluga-nazwa-produktu-MARKA-Model-13.jpg", 180.0, fixed);
+        assert!(s13.ends_with("-13.jpg"), "{s13}");
+        let s14 = fit_middle_text("#14 · ", "Bardzo-dluga-nazwa-produktu-MARKA-Model-14-ver.jpg", 180.0, fixed);
+        assert!(s14.ends_with("-14-ver.jpg"), "{s14}");
+        let s15 = fit_middle_text("#15 · ", "Bardzo-dluga-nazwa-produktu-MARKA-Model-15.jpg", 180.0, fixed);
+        assert!(s15.ends_with("-15.jpg"), "{s15}");
+        let pl = fit_middle_text("#12 · ", "Zażółć-gęślą-jaźń-bardzo-długa-nazwa-produktu-12-ver2.jpg", 180.0, fixed);
+        assert!(pl.starts_with("#12 · Zażółć"));
         assert!(pl.ends_with("-12-ver2.jpg"), "{pl}");
-        assert!(pl.chars().count() <= COMPACT_TAB_CHARS);
-
-        assert!(shorten_middle("Bardzo-dluga-nazwa-produktu-MARKA-Model-13.jpg", COMPACT_TAB_CHARS).ends_with("-13.jpg"));
-        assert!(
-            shorten_middle("Bardzo-dluga-nazwa-produktu-MARKA-Model-14-ver.jpg", COMPACT_TAB_CHARS)
-                .ends_with("-14-ver.jpg")
-        );
+        let no_num = fit_middle_text("#1 · ", "Bardzo_dluga_nazwa_bez_numeru.webp", 150.0, fixed);
+        assert!(no_num.ends_with("meru.webp"), "{no_num}");
     }
 }
