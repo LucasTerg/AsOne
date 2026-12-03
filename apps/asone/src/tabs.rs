@@ -226,8 +226,8 @@ pub fn split_preserved_tail(name: &str) -> (&str, &str) {
     if let Some(sep) = name[..tail_start].rfind(['-', '_'])
         && sep > 0
     {
-        let seg = &name[sep + 1..tail_start];
-        if seg.len() >= 3 && seg[..3].eq_ignore_ascii_case("ver") && seg[3..].bytes().all(|b| b.is_ascii_digit()) {
+        let bytes = &name.as_bytes()[sep + 1..tail_start];
+        if bytes.len() >= 3 && bytes[..3].eq_ignore_ascii_case(b"ver") && bytes[3..].iter().all(u8::is_ascii_digit) {
             tail_start = sep;
         }
     }
@@ -236,8 +236,8 @@ pub fn split_preserved_tail(name: &str) -> (&str, &str) {
     if let Some(sep) = name[..tail_start].rfind(['-', '_'])
         && sep > 0
     {
-        let seg = &name[sep + 1..tail_start];
-        if !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) {
+        let bytes = &name.as_bytes()[sep + 1..tail_start];
+        if !bytes.is_empty() && bytes.iter().all(u8::is_ascii_digit) {
             tail_start = sep;
         }
     }
@@ -1289,5 +1289,10 @@ mod tests {
         assert!(pl.ends_with("-12-ver2.jpg"), "{pl}");
         let no_num = fit_middle_text("#1 · ", "Bardzo_dluga_nazwa_bez_numeru.webp", 150.0, fixed);
         assert!(no_num.ends_with("meru.webp"), "{no_num}");
+        let utf8_tail = "Bardzo-dluga-nazwa-produktu-MARKA-Model-żółć.jpg";
+        assert_eq!(split_preserved_tail(utf8_tail).1, "żółć.jpg");
+        let pl_tail = fit_middle_text("#3 · ", utf8_tail, 150.0, fixed);
+        assert!(fixed(&pl_tail) <= 150.0, "{pl_tail}");
+        assert!(pl_tail.ends_with("żółć.jpg"), "{pl_tail}");
     }
 }
