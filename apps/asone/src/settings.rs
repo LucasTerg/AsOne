@@ -44,16 +44,16 @@ impl Default for ListOptions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TabTitle {
     /// Skrócona w środku nazwa z zachowaną końcówką (`#3 · nazwa…-1.jpg`) i elastyczna szerokość.
-    #[default]
     Compact,
     /// `#3 · pełna-nazwa-pliku.jpg`
+    #[default]
     Full,
     /// Tylko numer kolejności: `#3` (pełna nazwa w podpowiedzi).
     NumberOnly,
 }
 
 impl TabTitle {
-    pub const ALL: [TabTitle; 3] = [TabTitle::Compact, TabTitle::Full, TabTitle::NumberOnly];
+    pub const ALL: [TabTitle; 3] = [TabTitle::Full, TabTitle::Compact, TabTitle::NumberOnly];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -531,7 +531,7 @@ impl Default for Settings {
             animations: true,
             system_title_bar: false,
             photo_tabs_bottom: false,
-            tab_title: TabTitle::Compact,
+            tab_title: TabTitle::Full,
             list: ListOptions::default(),
             hide_gimp: false,
             hide_delete_from_disk: false,
@@ -951,6 +951,7 @@ mod tests {
         assert!(!s.name_lowercase);
         assert!(!s.clear_name_after_export);
         assert!(!s.ai_gpu);
+        assert_eq!(s.tab_title, TabTitle::Full);
     }
 
     #[test]
@@ -968,11 +969,12 @@ mod tests {
 
     #[test]
     fn domyslny_tytul_zakladki_i_zgodnosc_starych_wartosci() {
+        assert_eq!(TabTitle::default(), TabTitle::Full);
         let mut s = Settings::default();
-        assert_eq!(s.tab_title, TabTitle::Compact);
-        s.tab_title = TabTitle::Full;
+        assert_eq!(s.tab_title, TabTitle::Full);
+        s.tab_title = TabTitle::Compact;
         s.reset_section(PrefsSection::Interface);
-        assert_eq!(s.tab_title, TabTitle::Compact);
+        assert_eq!(s.tab_title, TabTitle::Full);
 
         assert_eq!(serde_json::from_str::<TabTitle>("\"Full\"").unwrap(), TabTitle::Full);
         assert_eq!(serde_json::from_str::<TabTitle>("\"NumberOnly\"").unwrap(), TabTitle::NumberOnly);
