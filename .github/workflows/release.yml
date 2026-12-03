@@ -45,16 +45,22 @@ jobs:
         run: |
           # GCC 13: gotowa biblioteka ONNX Runtime potrzebuje libstdc++ z GCC 13 – dołączamy ją statycznie
           # (poniżej ORT_CXX_STDLIB), więc system jej nie potrzebuje. Flatpak z PPA – nowszy niż w 22.04.
-          # Serwery PPA bywają chwilowo niedostępne – apt ponawia pobieranie każdego pliku (z odstępem).
+          # Serwery PPA (Launchpad) bywają niedostępne – pojedyncze pliki po kilka sekund (Acquire::Retries),
+          # a czasem cały serwis przez kilkanaście minut (503): wtedy cały krok ponawiany do 10 razy co 2 min.
           echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries >/dev/null
-          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
-          sudo add-apt-repository -y ppa:flatpak/stable
-          sudo apt-get update
           # librsvg2-common: flatpak build-export sprawdza ikonę SVG przez gdk-pixbuf.
           # zsync: appimagetool tworzy plik .zsync (aktualizacja AppImage tylko zmienionymi częściami).
           # Biblioteki X11 dołączane do AppImage (package.sh) – dla systemów, którym ich brakuje.
-          sudo apt-get install -y --no-install-recommends nasm pkg-config flatpak librsvg2-common zsync g++-13 \
-            libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxrender1 libxfixes3 libxext6
+          for attempt in $(seq 1 10); do
+            if sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test && sudo add-apt-repository -y ppa:flatpak/stable \
+              && sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm pkg-config flatpak librsvg2-common zsync g++-13 \
+                libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxrender1 libxfixes3 libxext6; then
+              break
+            fi
+            [ "$attempt" = 10 ] && exit 1
+            echo "::warning::Pakiety albo PPA niedostępne (próba $attempt z 10) – ponawiam za 2 min"
+            sleep 120
+          done
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
       - uses: dtolnay/rust-toolchain@stable

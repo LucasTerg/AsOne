@@ -89,7 +89,14 @@ repo_keyalias: "$ALIAS"
 EOF
 chmod 600 "$WORK/config.yml"
 umask 022
+# Ten sam APK już jest w repozytorium (ponowione przebiegi CI, np. po awarii innego joba) – pomijamy,
+# inaczej fdroid dokłada drugą kopię pod inną nazwą i kończy się błędem „duplicate”.
 for apk in "$@"; do
+  sum="$(sha256sum "$apk" | cut -d' ' -f1)"
+  if (cd "$WORK/repo" && sha256sum ./*.apk 2>/dev/null) | grep -q "^$sum "; then
+    echo "pomijam $(basename "$apk") – ten sam plik jest już w repozytorium"
+    continue
+  fi
   cp "$apk" "$WORK/repo/"
 done
 
