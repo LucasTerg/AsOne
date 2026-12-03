@@ -713,12 +713,32 @@ pub fn install_fonts(ctx: &egui::Context) {
 
 /// Styl doku zakładek zgodny z aktualną paletą.
 pub fn dock_style(style: &egui::Style) -> egui_dock::Style {
-    let pal = p();
+    dock_style_for(&p(), style)
+}
+
+/// Styl doku zakładek dla wskazanej palety.
+pub fn dock_style_for(pal: &Palette, style: &egui::Style) -> egui_dock::Style {
+    let mix = |a: Color32, b: Color32, t: f32| {
+        let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+        Color32::from_rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
+    };
     let mut s = egui_dock::Style::from_egui(style);
     s.main_surface_border_stroke = Stroke::NONE;
     s.tab_bar.bg_fill = pal.tab_strip;
     s.tab_bar.hline_color = pal.separator;
     s.tab_bar.height = 26.0;
+    s.tab_bar.right_padding = 6.0;
+    s.tab_bar.scroll_bar_bg_fill = pal.tab_strip;
+    s.tab_bar.scroll_bar_handle_fill = mix(pal.tab_strip, pal.text, 0.42);
+    s.tab_bar.scroll_bar_handle_active_fill = pal.accent;
+    s.tab_bar.scroll_bar_handle_stroke = Stroke::new(
+        1.0,
+        if pal.is_dark() {
+            Color32::from_white_alpha(220)
+        } else {
+            Color32::from_black_alpha(220)
+        },
+    );
     s.tab.tab_body.bg_fill = pal.card;
     s.tab.tab_body.stroke = Stroke::NONE;
     s.tab.hline_below_active_tab_name = false;
@@ -740,6 +760,10 @@ pub fn dock_style(style: &egui::Style) -> egui_dock::Style {
     s.buttons.close_tab_color = pal.text_dim;
     s.buttons.close_tab_active_color = pal.text;
     s.buttons.close_tab_bg_fill = pal.hover;
+    s.buttons.add_tab_color = pal.icon;
+    s.buttons.add_tab_active_color = pal.text;
+    s.buttons.add_tab_bg_fill = pal.hover;
+    s.buttons.add_tab_border_color = pal.separator;
     s.separator.color_idle = pal.separator;
     s.separator.color_hovered = pal.accent;
     s.separator.color_dragged = pal.accent;
@@ -776,5 +800,26 @@ mod tests {
         assert_eq!(ThemeKind::System.resolve(false), ThemeKind::ProLight);
         assert_eq!(ThemeKind::Sepia.resolve(true), ThemeKind::Sepia);
         assert_eq!(crate::settings::Settings::default().theme, ThemeKind::System);
+    }
+
+    #[test]
+    fn pasek_przewijania_zakladek_ma_kontrast_i_obwodke() {
+        let base = egui::Style::default();
+        let luma = |c: Color32| (c.r() as i32 * 299 + c.g() as i32 * 587 + c.b() as i32 * 114) / 1000;
+        for kind in ThemeKind::ALL {
+            let pal = Palette::for_kind(kind);
+            let s = dock_style_for(&pal, &base);
+            assert!(
+                (luma(s.tab_bar.scroll_bar_handle_fill) - luma(s.tab_bar.scroll_bar_bg_fill)).abs() >= 35,
+                "{kind:?}: za mały kontrast uchwytu paska zakładek"
+            );
+            assert_eq!(s.tab_bar.scroll_bar_handle_stroke.width, 1.0);
+            let border = s.tab_bar.scroll_bar_handle_stroke.color;
+            if pal.is_dark() {
+                assert!(border.r() > 180 && border.g() > 180 && border.b() > 180, "{kind:?}: ciemny motyw musi mieć jasną obwódkę");
+            } else {
+                assert!(border.r() == 0 && border.g() == 0 && border.b() == 0, "{kind:?}: jasny motyw musi mieć czarną obwódkę");
+            }
+        }
     }
 }

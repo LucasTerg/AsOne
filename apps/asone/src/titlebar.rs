@@ -28,7 +28,7 @@ pub enum MenuAction {
     Undo,
     Redo,
     TogglePhotoTabsBottom,
-    ToggleTabNumberOnly,
+    SetTabTitle(crate::settings::TabTitle),
     ToggleHidden(crate::settings::HideItem),
     Shortcuts,
     CheckUpdates,
@@ -269,10 +269,14 @@ fn menu_contents(index: usize, ui: &mut Ui, settings: &Settings, state: MenuStat
             if check_item(ui, settings.photo_tabs_bottom, t!("Zakładki zdjęć na dole")) {
                 out.push(MenuAction::TogglePhotoTabsBottom);
             }
-            let number_only = settings.tab_title == crate::settings::TabTitle::NumberOnly;
-            if check_item(ui, number_only, t!("Zakładki: tylko numer (#1)")) {
-                out.push(MenuAction::ToggleTabNumberOnly);
-            }
+            ui.menu_button(t!("Na zakładce"), |ui| {
+                ui.set_min_width(250.0);
+                for mode in crate::settings::TabTitle::ALL {
+                    if check_item(ui, settings.tab_title == mode, mode.label()) {
+                        out.push(MenuAction::SetTabTitle(mode));
+                    }
+                }
+            });
             if !settings.hide_inspection {
                 ui.separator();
                 if check_item(ui, state.inspection, t!("Inspekcja tła   (I)")) {

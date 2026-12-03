@@ -112,6 +112,24 @@ pub trait TabViewer {
     fn tab_bar_at_bottom(&self, _tabs: &[Self::Tab]) -> bool {
         false
     }
+
+    /// [AsOne] Full title displayed in the overflow tab-list popup (`»`).
+    /// Defaults to [`Self::title`].
+    fn popup_title(&mut self, tab: &mut Self::Tab) -> WidgetText {
+        self.title(tab)
+    }
+
+    /// [AsOne] Optional `(min_shrink_width, max_width)` for elastic tab sizing.
+    /// When `Some((min_w, max_w))`, a tab never exceeds `max_w`, and when the bar fills up,
+    /// elastic tabs shrink proportionally down to `min_w` before horizontal scrolling starts.
+    fn tab_width_bounds(&self, _tab: &Self::Tab) -> Option<(f32, f32)> {
+        None
+    }
+
+    /// [AsOne] Optional tooltip shown when hovering the overflow tab-list button (`»`).
+    fn overflow_button_tooltip(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Determines what happens to a tab when a user attempts to close it.

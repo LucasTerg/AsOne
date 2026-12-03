@@ -262,8 +262,9 @@ fn interface_page(ui: &mut Ui, s: &mut Settings) {
         });
         row(ui, t!("Na zakładce"), |ui| {
             ui.vertical(|ui| {
-                ui.radio_value(&mut s.tab_title, TabTitle::Full, t!("Pokazuj pełną nazwę (#1 · nazwa)"));
-                ui.radio_value(&mut s.tab_title, TabTitle::NumberOnly, t!("Pokazuj tylko numer kolejności (#1)"));
+                for mode in TabTitle::ALL {
+                    ui.radio_value(&mut s.tab_title, mode, mode.label());
+                }
             });
         });
         row(ui, "", |ui| {

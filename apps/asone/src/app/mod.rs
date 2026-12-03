@@ -425,6 +425,7 @@ impl AsOneApp {
         self.applied_system_dark = system_dark;
         theme::apply(ctx, &self.settings.appearance(system_dark));
         self.dock_style = theme::dock_style(&theme::current_style(ctx));
+        self.dock.translations = dock_translations();
         if self.applied_scale != self.settings.ui_scale {
             ctx.set_zoom_factor(self.settings.ui_scale as f32 / 100.0);
             self.applied_scale = self.settings.ui_scale;
@@ -801,11 +802,7 @@ impl AsOneApp {
                     doc.step_history(action == MenuAction::Redo);
                 }
             }
-            MenuAction::ToggleTabNumberOnly => {
-                use crate::settings::TabTitle;
-                self.settings.tab_title =
-                    if self.settings.tab_title == TabTitle::NumberOnly { TabTitle::Full } else { TabTitle::NumberOnly };
-            }
+            MenuAction::SetTabTitle(mode) => self.settings.tab_title = mode,
             MenuAction::TogglePhotoTabsBottom => self.settings.photo_tabs_bottom = !self.settings.photo_tabs_bottom,
             MenuAction::ToggleHidden(item) => {
                 let hidden = self.settings.hidden_mut(item);

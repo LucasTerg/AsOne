@@ -43,11 +43,25 @@ impl Default for ListOptions {
 /// Co pokazuje zakładka zdjęcia.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TabTitle {
-    /// `#3 · nazwa-pliku.jpg`
+    /// Skrócona w środku nazwa z zachowaną końcówką (`#3 · nazwa…-1.jpg`) i elastyczna szerokość.
     #[default]
+    Compact,
+    /// `#3 · pełna-nazwa-pliku.jpg`
     Full,
     /// Tylko numer kolejności: `#3` (pełna nazwa w podpowiedzi).
     NumberOnly,
+}
+
+impl TabTitle {
+    pub const ALL: [TabTitle; 3] = [TabTitle::Compact, TabTitle::Full, TabTitle::NumberOnly];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TabTitle::Compact => t!("Skrócona nazwa (#1 · nazwa…-1.jpg)"),
+            TabTitle::Full => t!("Pokazuj pełną nazwę (#1 · nazwa)"),
+            TabTitle::NumberOnly => t!("Pokazuj tylko numer kolejności (#1)"),
+        }
+    }
 }
 
 /// Klucz API do pokazania: początek i koniec, np. `r8_A…x9Kq` (całości nie widać).
@@ -517,7 +531,7 @@ impl Default for Settings {
             animations: true,
             system_title_bar: false,
             photo_tabs_bottom: false,
-            tab_title: TabTitle::Full,
+            tab_title: TabTitle::Compact,
             list: ListOptions::default(),
             hide_gimp: false,
             hide_delete_from_disk: false,
@@ -950,6 +964,19 @@ mod tests {
 
         s.reset_section(PrefsSection::Ai);
         assert!(!s.ai_gpu);
+    }
+
+    #[test]
+    fn domyslny_tytul_zakladki_i_zgodnosc_starych_wartosci() {
+        let mut s = Settings::default();
+        assert_eq!(s.tab_title, TabTitle::Compact);
+        s.tab_title = TabTitle::Full;
+        s.reset_section(PrefsSection::Interface);
+        assert_eq!(s.tab_title, TabTitle::Compact);
+
+        assert_eq!(serde_json::from_str::<TabTitle>("\"Full\"").unwrap(), TabTitle::Full);
+        assert_eq!(serde_json::from_str::<TabTitle>("\"NumberOnly\"").unwrap(), TabTitle::NumberOnly);
+        assert_eq!(serde_json::from_str::<TabTitle>("\"Compact\"").unwrap(), TabTitle::Compact);
     }
 
     #[test]
