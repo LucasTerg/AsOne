@@ -213,6 +213,23 @@ pub struct Viewer<'a> {
     pub recent: &'a HashMap<String, RecentPreview>,
 }
 
+/// Maksymalna liczba znaków nazwy pliku na skróconej zakładce (bez prefiksu `#n · `).
+pub const COMPACT_TAB_CHARS: usize = 25;
+
+/// Skraca długą nazwę w środku znakiem `…`, zachowując początek oraz końcówkę (np. `-1.jpg`, `-12-ver2.jpg`).
+pub fn shorten_middle(name: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max_chars || max_chars < 5 {
+        return name.to_string();
+    }
+    let budget = max_chars - 1;
+    let tail_len = budget / 2;
+    let head_len = budget - tail_len;
+    let head: String = chars[..head_len].iter().collect();
+    let tail: String = chars[chars.len() - tail_len..].iter().collect();
+    format!("{}…{}", head.trim_end(), tail.trim_start())
+}
+
 impl egui_dock::TabViewer for Viewer<'_> {
     type Tab = AppTab;
 
@@ -221,20 +238,51 @@ impl egui_dock::TabViewer for Viewer<'_> {
     }
 
     fn title(&mut self, tab: &mut AppTab) -> WidgetText {
+        use crate::settings::TabTitle;
+        match tab {
+            AppTab::FileList => t!("Lista plików").into(),
+            AppTab::ListTools => t!("Opcje listy").into(),
+            AppTab::Photo(id) => {
+                let raw = self.docs.get(id).map(|d| d.file_name.as_str()).unwrap_or("?");
+                match (self.settings.tab_title, self.numbering.get(id)) {
+                    (TabTitle::NumberOnly, Some((n, _))) => format!("#{n}").into(),
+                    (TabTitle::Compact, Some((n, out))) => {
+                        let shown = shorten_middle(out.as_deref().unwrap_or(raw), COMPACT_TAB_CHARS);
+                        format!("#{n} · {shown}").into()
+                    }
+                    (TabTitle::Compact, None) => shorten_middle(raw, COMPACT_TAB_CHARS).into(),
+                    (_, Some((n, Some(out)))) => format!("#{n} · {out}").into(),
+                    (_, Some((n, None))) => format!("#{n} · {raw}").into(),
+                    (_, None) => raw.into(),
+                }
+            }
+        }
+    }
+
+    fn popup_title(&mut self, tab: &mut AppTab) -> WidgetText {
         match tab {
             AppTab::FileList => t!("Lista plików").into(),
             AppTab::ListTools => t!("Opcje listy").into(),
             AppTab::Photo(id) => {
                 let name = self.docs.get(id).map(|d| d.file_name.as_str()).unwrap_or("?");
-                let number_only = self.settings.tab_title == crate::settings::TabTitle::NumberOnly;
                 match self.numbering.get(id) {
-                    Some((n, _)) if number_only => format!("#{n}").into(),
                     Some((n, Some(out))) => format!("#{n} · {out}").into(),
                     Some((n, None)) => format!("#{n} · {name}").into(),
                     None => name.into(),
                 }
             }
         }
+    }
+
+    fn tab_width_bounds(&self, tab: &AppTab) -> Option<(f32, f32)> {
+        match tab {
+            AppTab::Photo(_) if self.settings.tab_title == crate::settings::TabTitle::Compact => Some((96.0, 210.0)),
+            _ => None,
+        }
+    }
+
+    fn overflow_button_tooltip(&self) -> Option<String> {
+        Some(t!("Wszystkie otwarte zakładki").into())
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut AppTab) {
@@ -1080,5 +1128,25 @@ mod tests {
         assert!(details_columns(250.0).dims.is_none());
         assert_eq!(human_size(516), "516 B");
         assert_eq!(human_size(3 * 1024), "3.0 KB");
+    }
+
+    #[test]
+    fn skracanie_nazwy_w_srodku_zachowuje_koncowke() {
+        assert_eq!(shorten_middle("Kubek-1.jpg", COMPACT_TAB_CHARS), "Kubek-1.jpg");
+        let s = shorten_middle("Pralka-ladowana-od-frontu-SAMSUNG-WW90T554DAE-1.jpg", COMPACT_TAB_CHARS);
+        assert_eq!(s, "Pralka-ladow…554DAE-1.jpg");
+        assert_eq!(s.chars().count(), COMPACT_TAB_CHARS);
+
+        // Polskie znaki (UTF-8 wielobajtowe) – bez paniki na granicach bajtów.
+        let pl = shorten_middle("Zażółć-gęślą-jaźń-bardzo-długa-nazwa-produktu-12-ver2.jpg", COMPACT_TAB_CHARS);
+        assert!(pl.starts_with("Zażółć-gęślą"));
+        assert!(pl.ends_with("-12-ver2.jpg"), "{pl}");
+        assert!(pl.chars().count() <= COMPACT_TAB_CHARS);
+
+        assert!(shorten_middle("Bardzo-dluga-nazwa-produktu-MARKA-Model-13.jpg", COMPACT_TAB_CHARS).ends_with("-13.jpg"));
+        assert!(
+            shorten_middle("Bardzo-dluga-nazwa-produktu-MARKA-Model-14-ver.jpg", COMPACT_TAB_CHARS)
+                .ends_with("-14-ver.jpg")
+        );
     }
 }

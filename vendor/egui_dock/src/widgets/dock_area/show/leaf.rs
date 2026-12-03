@@ -24,6 +24,80 @@ fn tab_body_id(dock_area_id: Id, path: NodePath, tab_id: Id) -> Id {
     dock_area_id.with((path.surface, "surface")).with(tab_id)
 }
 
+/// [AsOne] Computes per-tab widths and whether the tab strip overflows `available_width`.
+///
+/// Each item is `(natural_width, Option<(min_shrink_width, max_width)>)`.
+fn solve_tab_widths(
+    available_width: f32,
+    spacing: f32,
+    items: &[(f32, Option<(f32, f32)>)],
+) -> (Vec<f32>, bool) {
+    if items.is_empty() {
+        return (Vec::new(), false);
+    }
+    let spacing_sum = spacing * (items.len().saturating_sub(1) as f32);
+    let mut floors = Vec::with_capacity(items.len());
+    let mut ceils = Vec::with_capacity(items.len());
+    let mut max_ceil = 0.0_f32;
+    for &(natural, bounds) in items {
+        match bounds {
+            None => {
+                floors.push(natural);
+                ceils.push(natural);
+            }
+            Some((min_w, max_w)) => {
+                let hi = max_w.max(min_w);
+                let floor = natural.min(min_w);
+                let ceil = natural.min(hi).max(floor);
+                floors.push(floor);
+                ceils.push(ceil);
+                max_ceil = max_ceil.max(ceil);
+            }
+        }
+    }
+    let total_ceil: f32 = spacing_sum + ceils.iter().sum::<f32>();
+    if total_ceil <= available_width + 0.5 {
+        return (ceils, false);
+    }
+    let total_floor: f32 = spacing_sum + floors.iter().sum::<f32>();
+    if total_floor > available_width + 0.5 {
+        return (floors, true);
+    }
+    let (mut lo, mut hi) = (0.0_f32, max_ceil);
+    for _ in 0..16 {
+        let mid = 0.5 * (lo + hi);
+        let sum: f32 = spacing_sum
+            + items
+                .iter()
+                .enumerate()
+                .map(|(i, &(_, b))| {
+                    if b.is_some() {
+                        ceils[i].min(mid.max(floors[i]))
+                    } else {
+                        ceils[i]
+                    }
+                })
+                .sum::<f32>();
+        if sum <= available_width {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let widths = items
+        .iter()
+        .enumerate()
+        .map(|(i, &(_, b))| {
+            if b.is_some() {
+                ceils[i].min(lo.max(floors[i]))
+            } else {
+                ceils[i]
+            }
+        })
+        .collect();
+    (widths, false)
+}
+
 impl<Tab> DockArea<'_, Tab> {
     pub(super) fn show_leaf(
         &mut self,
@@ -240,9 +314,10 @@ impl<Tab> DockArea<'_, Tab> {
         );
 
         let tabbar_outer_rect = tabbar_outer_rect - style.tab_bar.inner_margin;
+        let right_pad = style.tab_bar.right_padding;
 
-        let mut available_width = tabbar_outer_rect.width();
-        let scroll_bar_width = available_width;
+        let mut available_width = (tabbar_outer_rect.width() - right_pad).at_least(0.0);
+        let scroll_bar_width = tabbar_outer_rect.width();
         if available_width == 0.0 {
             return tabbar_outer_rect;
         }
@@ -259,6 +334,84 @@ impl<Tab> DockArea<'_, Tab> {
 
         if self.show_leaf_collapse_buttons {
             available_width -= Style::TAB_COLLAPSE_BUTTON_SIZE;
+        }
+        available_width = available_width.at_least(0.0);
+
+        // [AsOne] Measure natural widths & elastic bounds up front so tabs can shrink cleanly
+        // before scrolling, and reserve space for the `»` overflow button when needed.
+        let fill_tab_bar = style.tab_bar.fill_tab_bar;
+        let style_spacing = style.tab.spacing;
+        let (tab_widths, show_overflow_menu) = {
+            let leaf = self
+                .dock_state
+                .leaf_mut(path)
+                .expect("This node must be a leaf");
+            let style = fade_style.unwrap_or_else(|| self.style.as_ref().unwrap());
+            let mut specs = Vec::with_capacity(leaf.tabs.len());
+            for tab in &mut leaf.tabs {
+                let tab_style = tab_viewer.tab_style_override(tab, &style.tab);
+                let tab_style = tab_style.as_ref().unwrap_or(&style.tab);
+                let closeable = tab_viewer.is_closeable(tab);
+                let bounds = tab_viewer.tab_width_bounds(tab);
+                let label = tab_viewer.title(tab);
+                let galley = label.into_galley(ui, None, f32::INFINITY, TextStyle::Button);
+                let close_w = if self.show_close_buttons && closeable {
+                    Style::TAB_CLOSE_BUTTON_SIZE.min(style.tab_bar.height)
+                } else {
+                    0.0
+                };
+                let natural = tab_style
+                    .minimum_width
+                    .unwrap_or(0.0)
+                    .at_least(galley.size().x + 16.0 + close_w);
+                specs.push((natural, bounds));
+            }
+            if fill_tab_bar {
+                let each = if leaf.tabs.is_empty() {
+                    0.0
+                } else {
+                    available_width / (leaf.tabs.len() as f32)
+                };
+                let widths: Vec<f32> = specs.iter().map(|&(n, _)| each.at_least(n)).collect();
+                let total = style_spacing * leaf.tabs.len().saturating_sub(1) as f32
+                    + widths.iter().sum::<f32>();
+                (widths, total > available_width + 0.5 && leaf.tabs.len() > 1)
+            } else {
+                let (widths, overflow) = solve_tab_widths(available_width, style_spacing, &specs);
+                (widths, overflow && leaf.tabs.len() > 1)
+            }
+        };
+
+        if show_overflow_menu {
+            available_width = (available_width - Style::TAB_OVERFLOW_BUTTON_SIZE).at_least(0.0);
+        }
+
+        // [AsOne] Auto-scroll the tab bar whenever the active tab changes (e.g. via `»` menu,
+        // Ctrl+Tab, Alt+1..9, or clicking on the file list).
+        {
+            let leaf = self
+                .dock_state
+                .leaf_mut(path)
+                .expect("This node must be a leaf");
+            let last_active_id = self
+                .id
+                .with((path.surface, "surface"))
+                .with((path.node, "last_active_tab"));
+            let prev_active: Option<TabIndex> = ui.ctx().data(|d| d.get_temp(last_active_id));
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(last_active_id, leaf.active));
+            if prev_active != Some(leaf.active) && leaf.active.0 < tab_widths.len() {
+                let tab_left: f32 = tab_widths[..leaf.active.0]
+                    .iter()
+                    .map(|w| w + style_spacing)
+                    .sum();
+                let tab_right = tab_left + tab_widths[leaf.active.0];
+                if tab_left + leaf.scroll < 0.0 {
+                    leaf.scroll = -tab_left;
+                } else if tab_right + leaf.scroll > available_width {
+                    leaf.scroll = (available_width - tab_right).min(0.0);
+                }
+            }
         }
 
         let (actual_width, tab_hovered) = {
@@ -295,19 +448,13 @@ impl<Tab> DockArea<'_, Tab> {
             }
             tabs_ui.set_clip_rect(clip_rect);
 
-            // Desired size for tabs in "expanded" mode.
-            let prefered_width = style
-                .tab_bar
-                .fill_tab_bar
-                .then_some(available_width / (leaf.tabs.len() as f32));
-
             let tab_hovered = self.tabs(
                 tabs_ui,
                 state,
                 path,
                 tab_viewer,
                 tabbar_outer_rect,
-                prefered_width,
+                &tab_widths,
                 fade_style,
             );
 
@@ -325,18 +472,40 @@ impl<Tab> DockArea<'_, Tab> {
                 (px, style.tab_bar.hline_color),
             );
 
+            let add_tab_align = style.buttons.add_tab_align;
+
+            if show_overflow_menu {
+                let mut right_offset = right_pad;
+                if self.show_leaf_close_all_buttons {
+                    right_offset += Style::TAB_CLOSE_ALL_BUTTON_SIZE;
+                }
+                if self.show_add_buttons && add_tab_align == TabAddAlign::Right {
+                    right_offset += Style::TAB_ADD_BUTTON_SIZE;
+                }
+                self.tab_overflow_menu(
+                    ui,
+                    path,
+                    tab_viewer,
+                    tabbar_outer_rect,
+                    right_offset,
+                    fade_style,
+                );
+            }
+
             // Add button at the ends of the tab bar.
             if self.show_add_buttons {
-                let offset = match style.buttons.add_tab_align {
-                    TabAddAlign::Left => {
-                        (clip_rect.width() - tabs_ui.min_rect().width()).at_least(0.0)
+                let offset = right_pad
+                    + match add_tab_align {
+                        TabAddAlign::Left => {
+                            (clip_rect.width() - tabs_ui.min_rect().width()).at_least(0.0)
+                        }
+                        TabAddAlign::Right => 0.0,
                     }
-                    TabAddAlign::Right => 0.0,
-                } + if self.show_leaf_close_all_buttons {
-                    Style::TAB_CLOSE_ALL_BUTTON_SIZE
-                } else {
-                    0.0
-                };
+                    + if self.show_leaf_close_all_buttons {
+                        Style::TAB_CLOSE_ALL_BUTTON_SIZE
+                    } else {
+                        0.0
+                    };
                 self.tab_plus(ui, path, tab_viewer, tabbar_outer_rect, offset, fade_style);
             }
 
@@ -396,7 +565,7 @@ impl<Tab> DockArea<'_, Tab> {
         path: NodePath,
         tab_viewer: &mut impl TabViewer<Tab = Tab>,
         tabbar_outer_rect: Rect,
-        preferred_width: Option<f32>,
+        tab_widths: &[f32],
         fade: Option<&Style>,
     ) -> bool {
         let mut tab_hovered = false;
@@ -441,6 +610,7 @@ impl<Tab> DockArea<'_, Tab> {
             };
 
             let show_close_button = self.show_close_buttons && closeable;
+            let exact_width = tab_widths.get(tab_index.0).copied();
 
             let (response, title_id) = if is_being_dragged {
                 let layer_id = LayerId::new(Order::Tooltip, id);
@@ -454,7 +624,7 @@ impl<Tab> DockArea<'_, Tab> {
                             is_active && Some(path) == focused,
                             is_active,
                             is_being_dragged,
-                            preferred_width,
+                            None,
                             show_close_button,
                             fade,
                         )
@@ -484,7 +654,7 @@ impl<Tab> DockArea<'_, Tab> {
                     is_active && Some(path) == focused,
                     is_active,
                     is_being_dragged,
-                    preferred_width,
+                    exact_width,
                     show_close_button,
                     fade,
                 );
@@ -1087,6 +1257,114 @@ impl<Tab> DockArea<'_, Tab> {
         }
     }
 
+    /// [AsOne] Photoshop-style `»` overflow button at the right end of an overflowing tab bar,
+    /// opening a scrollable list of all tabs in the leaf.
+    fn tab_overflow_menu(
+        &mut self,
+        ui: &mut Ui,
+        path: NodePath,
+        tab_viewer: &mut impl TabViewer<Tab = Tab>,
+        tabbar_outer_rect: Rect,
+        offset: f32,
+        fade_style: Option<&Style>,
+    ) {
+        let rect = Rect::from_min_max(
+            tabbar_outer_rect.right_top() - vec2(Style::TAB_OVERFLOW_BUTTON_SIZE + offset, 0.0),
+            tabbar_outer_rect.right_bottom() - vec2(offset, 0.0),
+        );
+
+        let ui = &mut ui.new_child(
+            UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center))
+                .id_salt((path.node, "tab_overflow")),
+        );
+
+        let (rect, mut response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+        response = response.on_hover_cursor(CursorIcon::PointingHand);
+
+        let style = fade_style.unwrap_or_else(|| self.style.as_ref().unwrap());
+        let px = ui.ctx().pixels_per_point().recip();
+        let active = response.hovered() || response.has_focus();
+        let bg = if active {
+            style.buttons.add_tab_bg_fill
+        } else {
+            style.tab_bar.bg_fill
+        };
+        let color = if active {
+            style.buttons.add_tab_active_color
+        } else {
+            style.buttons.add_tab_color
+        };
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
+        ui.painter().vline(
+            rect.left(),
+            rect.y_range(),
+            Stroke::new(px, style.tab_bar.hline_color),
+        );
+        ui.painter().vline(
+            rect.right() - px * 0.5,
+            rect.y_range(),
+            Stroke::new(px, style.tab_bar.hline_color),
+        );
+        ui.painter().hline(
+            rect.x_range(),
+            if self.tab_bar_bottom {
+                rect.top() + px
+            } else {
+                rect.bottom() - px
+            },
+            (px, style.tab_bar.hline_color),
+        );
+
+        // Double chevron `»`.
+        let c = rect.center();
+        let (dx, dy) = (3.0, 4.0);
+        for shift in [-2.5_f32, 2.5_f32] {
+            let x = c.x + shift;
+            ui.painter().line_segment(
+                [pos2(x - dx * 0.5, c.y - dy), pos2(x + dx * 0.5, c.y)],
+                Stroke::new(1.4, color),
+            );
+            ui.painter().line_segment(
+                [pos2(x + dx * 0.5, c.y), pos2(x - dx * 0.5, c.y + dy)],
+                Stroke::new(1.4, color),
+            );
+        }
+
+        let just_clicked = response.clicked();
+        let popup_id = ui.id().with("tab_overflow_popup");
+        Popup::from_toggle_button_response(&response)
+            .id(popup_id)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    ui.set_min_width(180.0);
+                    let leaf = self.dock_state[path]
+                        .get_leaf_mut()
+                        .expect("This node must be a leaf");
+                    let active_idx = leaf.active;
+                    for i in 0..leaf.tabs.len() {
+                        let is_active = active_idx.0 == i;
+                        let title = tab_viewer.popup_title(&mut leaf.tabs[i]);
+                        let item = ui.selectable_label(is_active, title);
+                        if is_active && just_clicked {
+                            item.scroll_to_me(Some(Align::Center));
+                        }
+                        if item.clicked() {
+                            leaf.active = TabIndex(i);
+                            self.new_focused = Some(path);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+
+        if let Some(tip) = tab_viewer.overflow_button_tooltip() {
+            let _ = response.on_hover_text(tip);
+        }
+    }
+
     /// * `active` means "the tab that is opened in the parent panel".
     /// * `focused` means "the tab that was last interacted with".
     ///
@@ -1101,26 +1379,38 @@ impl<Tab> DockArea<'_, Tab> {
         focused: bool,
         active: bool,
         is_being_dragged: bool,
-        preferred_width: Option<f32>,
+        exact_width: Option<f32>,
         show_close_button: bool,
         fade: Option<&Style>,
     ) -> (Response, Option<Response>) {
         let style = fade.unwrap_or_else(|| self.style.as_ref().unwrap());
-        let galley = label.into_galley(ui, None, f32::INFINITY, TextStyle::Button);
         let x_spacing = 8.0;
-        let text_width = galley.size().x + 2.0 * x_spacing;
         let close_button_size = if show_close_button {
             Style::TAB_CLOSE_BUTTON_SIZE.min(style.tab_bar.height)
         } else {
             0.0
         };
-
-        // Compute total width of the tab bar.
-        let minimum_width = tab_style
-            .minimum_width
-            .unwrap_or(0.0)
-            .at_least(text_width + close_button_size);
-        let tab_width = preferred_width.unwrap_or(0.0).at_least(minimum_width);
+        let (galley, tab_width) = match exact_width {
+            Some(w) => {
+                let max_text = (w - close_button_size - 2.0 * x_spacing).at_least(4.0);
+                let galley = label.into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Truncate),
+                    max_text,
+                    TextStyle::Button,
+                );
+                (galley, w)
+            }
+            None => {
+                let galley = label.into_galley(ui, None, f32::INFINITY, TextStyle::Button);
+                let text_width = galley.size().x + 2.0 * x_spacing;
+                let minimum_width = tab_style
+                    .minimum_width
+                    .unwrap_or(0.0)
+                    .at_least(text_width + close_button_size);
+                (galley, minimum_width)
+            }
+        };
 
         let (_, tab_rect) = ui.allocate_space(vec2(tab_width, ui.available_height()));
         let mut response = ui.interact(tab_rect, id, Sense::click_and_drag());
@@ -1277,59 +1567,91 @@ impl<Tab> DockArea<'_, Tab> {
         // to floating point precision issue during tab drawing.
         if overflow > 1.0 {
             if style.tab_bar.show_scroll_bar_on_overflow {
-                // Draw scroll bar
-                let bar_height = 7.5;
-                let (scroll_bar_rect, _scroll_bar_response) = ui.allocate_exact_size(
+                // [AsOne] High-contrast scrollbar with 1px dark/light outline and track click-to-jump.
+                let bar_height = 9.0;
+                let (scroll_bar_rect, scroll_bar_response) = ui.allocate_exact_size(
                     vec2(scroll_bar_width, bar_height),
-                    Sense::click_and_drag(),
+                    Sense::click(),
                 );
 
-                // Compute scroll bar handle position and size.
+                // Compute scroll bar handle position and size (min 28px so it never disappears).
                 let overflow_ratio = actual_width / available_width;
-                let scroll_ratio = -leaf.scroll / overflow;
+                let scroll_ratio = (-leaf.scroll / overflow).clamp(0.0, 1.0);
 
-                let scroll_bar_handle_size = overflow_ratio.recip() * scroll_bar_rect.width();
+                let scroll_bar_handle_size = (overflow_ratio.recip() * scroll_bar_rect.width())
+                    .clamp(28.0_f32.min(scroll_bar_rect.width()), scroll_bar_rect.width());
                 let scroll_bar_handle_start = lerp(
                     scroll_bar_rect.left()..=scroll_bar_rect.right() - scroll_bar_handle_size,
                     scroll_ratio,
                 );
                 let scroll_bar_handle_rect = Rect::from_min_size(
-                    pos2(scroll_bar_handle_start, scroll_bar_rect.min.y),
-                    vec2(scroll_bar_handle_size, bar_height),
+                    pos2(scroll_bar_handle_start, scroll_bar_rect.min.y + 1.0),
+                    vec2(scroll_bar_handle_size, (bar_height - 2.0).at_least(4.0)),
                 );
 
-                let scroll_bar_handle_response = ui.interact(
-                    scroll_bar_handle_rect,
-                    self.id.with((path.node, "node")),
-                    Sense::drag(),
-                );
+                let scroll_bar_handle_response = ui
+                    .interact(
+                        scroll_bar_handle_rect,
+                        self.id.with((path.node, "node")),
+                        Sense::click_and_drag(),
+                    )
+                    .on_hover_cursor(CursorIcon::Grab);
 
-                // Coefficient to apply to input displacements so that we move the scroll by the correct amount.
-                let points_to_scroll_coefficient =
-                    overflow / (scroll_bar_rect.width() - scroll_bar_handle_size);
+                let travel = (scroll_bar_rect.width() - scroll_bar_handle_size).at_least(0.0);
+                if travel > 0.0 {
+                    let points_to_scroll_coefficient = overflow / travel;
+                    if scroll_bar_handle_response.dragged() {
+                        ui.output_mut(|o| o.cursor_icon = CursorIcon::Grabbing);
+                        leaf.scroll -=
+                            scroll_bar_handle_response.drag_delta().x * points_to_scroll_coefficient;
+                    } else if scroll_bar_response.clicked()
+                        && let Some(pos) = scroll_bar_response.interact_pointer_pos()
+                        && !scroll_bar_handle_rect.contains(pos)
+                    {
+                        let target_ratio = ((pos.x
+                            - scroll_bar_rect.left()
+                            - scroll_bar_handle_size * 0.5)
+                            / travel)
+                            .clamp(0.0, 1.0);
+                        leaf.scroll = -target_ratio * overflow;
+                    }
 
-                leaf.scroll -=
-                    scroll_bar_handle_response.drag_delta().x * points_to_scroll_coefficient;
-
-                if let Some(pos) = state.last_hover_pos
-                    && scroll_bar_rect.contains(pos)
-                {
-                    leaf.scroll += ui.input(|i| i.smooth_scroll_delta.y + i.smooth_scroll_delta.x)
-                        * points_to_scroll_coefficient;
+                    if let Some(pos) = state.last_hover_pos
+                        && scroll_bar_rect.contains(pos)
+                    {
+                        leaf.scroll += ui.input(|i| i.smooth_scroll_delta.y + i.smooth_scroll_delta.x)
+                            * points_to_scroll_coefficient;
+                    }
                 }
 
-                // Draw the bar.
+                // Draw track, bottom line, handle fill, and high-contrast 1px handle outline.
                 ui.painter()
-                    .rect_filled(scroll_bar_rect, 0.0, ui.visuals().extreme_bg_color);
-
-                ui.painter().rect_filled(
-                    scroll_bar_handle_rect,
-                    bar_height / 2.0,
-                    ui.visuals()
-                        .widgets
-                        .style(&scroll_bar_handle_response)
-                        .bg_fill,
+                    .rect_filled(scroll_bar_rect, 0.0, style.tab_bar.scroll_bar_bg_fill);
+                let px = ui.ctx().pixels_per_point().recip();
+                ui.painter().hline(
+                    scroll_bar_rect.x_range(),
+                    scroll_bar_rect.bottom() - px * 0.5,
+                    (px, style.tab_bar.hline_color),
                 );
+
+                let handle_active =
+                    scroll_bar_handle_response.hovered() || scroll_bar_handle_response.dragged();
+                let handle_fill = if handle_active {
+                    style.tab_bar.scroll_bar_handle_active_fill
+                } else {
+                    style.tab_bar.scroll_bar_handle_fill
+                };
+                let radius = scroll_bar_handle_rect.height() * 0.5;
+                ui.painter()
+                    .rect_filled(scroll_bar_handle_rect, radius, handle_fill);
+                if style.tab_bar.scroll_bar_handle_stroke.width > 0.0 {
+                    ui.painter().rect_stroke(
+                        scroll_bar_handle_rect,
+                        radius,
+                        style.tab_bar.scroll_bar_handle_stroke,
+                        StrokeKind::Inside,
+                    );
+                }
             }
 
             // Handle user input.
@@ -1504,9 +1826,36 @@ impl<Tab> DockArea<'_, Tab> {
 
 #[cfg(test)]
 mod tests {
-    use super::tab_body_id;
+    use super::{solve_tab_widths, tab_body_id};
     use crate::{NodeIndex, NodePath, SurfaceIndex};
     use egui::Id;
+
+    #[test]
+    fn elastic_tabs_shrink_before_overflowing() {
+        let bounds = Some((100.0, 200.0));
+        // 3 tabs of natural 250px in 650px bar -> capped at 200px each, no overflow.
+        let (w, over) = solve_tab_widths(650.0, 0.0, &[(250.0, bounds); 3]);
+        assert!(!over);
+        assert_eq!(w, vec![200.0, 200.0, 200.0]);
+
+        // 5 tabs of natural 250px in 650px bar -> shrink to ~130px each (>= 100px), still no overflow!
+        let (w, over) = solve_tab_widths(650.0, 0.0, &[(250.0, bounds); 5]);
+        assert!(!over);
+        let sum: f32 = w.iter().sum();
+        assert!((sum - 650.0).abs() < 1.0, "sum={sum}");
+        assert!(w.iter().all(|&x| (129.0..=131.0).contains(&x)));
+
+        // Short tab (#1 · a.jpg = 70px) is never padded wider, leaving more room for long tabs.
+        let (w, over) = solve_tab_widths(370.0, 0.0, &[(70.0, bounds), (250.0, bounds), (250.0, bounds)]);
+        assert!(!over);
+        assert_eq!(w[0], 70.0);
+        assert!((w[1] - 150.0).abs() < 1.0);
+
+        // 8 tabs in 650px -> 8 * 100 = 800 > 650 -> stops at min 100px and signals overflow.
+        let (w, over) = solve_tab_widths(650.0, 0.0, &[(250.0, bounds); 8]);
+        assert!(over);
+        assert_eq!(w, vec![100.0; 8]);
+    }
 
     #[test]
     fn tab_body_ids_differ_between_surfaces() {

@@ -211,6 +211,21 @@ pub struct TabBarStyle {
     /// Whether tab titles expand to fill the width of their tab bars.
     /// By `Default` it's `false`.
     pub fill_tab_bar: bool,
+
+    /// [AsOne] Right-side breathing gap before an adjacent panel.
+    pub right_padding: f32,
+
+    /// [AsOne] Background color of the overflow scrollbar track.
+    pub scroll_bar_bg_fill: Color32,
+
+    /// [AsOne] Fill color of the overflow scrollbar handle when idle.
+    pub scroll_bar_handle_fill: Color32,
+
+    /// [AsOne] Fill color of the overflow scrollbar handle when hovered or dragged.
+    pub scroll_bar_handle_active_fill: Color32,
+
+    /// [AsOne] Outline stroke drawn around the overflow scrollbar handle.
+    pub scroll_bar_handle_stroke: Stroke,
 }
 
 /// Specifies the look and feel of an individual tab.
@@ -487,6 +502,11 @@ impl Default for TabBarStyle {
             corner_radius: CornerRadius::default(),
             hline_color: Color32::BLACK,
             fill_tab_bar: false,
+            right_padding: 0.0,
+            scroll_bar_bg_fill: Color32::from_gray(230),
+            scroll_bar_handle_fill: Color32::from_gray(140),
+            scroll_bar_handle_active_fill: Color32::from_gray(90),
+            scroll_bar_handle_stroke: Stroke::new(1.0, Color32::BLACK),
         }
     }
 }
@@ -600,6 +620,7 @@ impl Style {
     pub(crate) const TAB_COLLAPSE_ARROW_SIZE: f32 = 10.0;
     pub(crate) const TAB_EXPAND_BUTTON_SIZE: f32 = 24.0;
     pub(crate) const TAB_EXPAND_ARROW_SIZE: f32 = 10.0;
+    pub(crate) const TAB_OVERFLOW_BUTTON_SIZE: f32 = 26.0;
 }
 
 impl Style {
@@ -697,6 +718,7 @@ impl TabBarStyle {
     /// - [`TabBarStyle::bg_fill`]
     /// - [`TabBarStyle::hline_color`]
     pub fn from_egui(style: &egui::Style) -> Self {
+        let dark = style.visuals.dark_mode;
         Self {
             bg_fill: style.visuals.extreme_bg_color,
             corner_radius: CornerRadius {
@@ -706,6 +728,21 @@ impl TabBarStyle {
                 se: 0,
             },
             hline_color: style.visuals.widgets.noninteractive.bg_stroke.color,
+            scroll_bar_bg_fill: style.visuals.extreme_bg_color,
+            scroll_bar_handle_fill: if dark {
+                Color32::from_gray(105)
+            } else {
+                Color32::from_gray(145)
+            },
+            scroll_bar_handle_active_fill: style.visuals.selection.bg_fill,
+            scroll_bar_handle_stroke: Stroke::new(
+                1.0,
+                if dark {
+                    Color32::from_white_alpha(220)
+                } else {
+                    Color32::from_black_alpha(220)
+                },
+            ),
             ..TabBarStyle::default()
         }
     }
