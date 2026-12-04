@@ -77,7 +77,11 @@ jobs:
           export RUSTFLAGS="-L native=/usr/lib/gcc/$(gcc-13 -dumpmachine)/13"
           packaging/linux/package.sh all 2>&1 | tee -a "$RUNNER_TEMP/build.log"
           V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          tar czf "dist/AsOne-$V-linux-${{ matrix.arch }}.tar.gz" -C target/release asone asone-cli
+          # Wtyczka WebGPU (akceleracja GPU modeli AI) obok programu, z licencjami.
+          stage="$PWD/target/linux-package/stage"
+          tar czf "dist/AsOne-$V-linux-${{ matrix.arch }}.tar.gz" -C target/release asone asone-cli \
+            -C "$stage/lib" libonnxruntime_providers_webgpu.so \
+            -C "$stage/share/doc/asone" onnxruntime-ep-webgpu-LICENSE.txt onnxruntime-ep-webgpu-ThirdPartyNotices.txt
           df -h . | tail -n 1
       - name: Zgodność ze starszymi systemami (glibc ≤ 2.35, bez systemowej libstdc++)
         run: |
@@ -91,6 +95,17 @@ jobs:
               echo "::error title=libstdc++::$b zależy od systemowej libstdc++"; exit 1
             fi
           done
+          # Wtyczka WebGPU: ładowana w trakcie działania; systemowa libstdc++ najwyżej z GCC 12 (Ubuntu 22.04).
+          p=target/linux-package/stage/lib/libonnxruntime_providers_webgpu.so
+          need=$(objdump -T "$p" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -uV | tail -n1)
+          cxx=$(objdump -T "$p" | grep -oE 'GLIBCXX_[0-9.]+' | sort -uV | tail -n1)
+          echo "$p: $need $cxx"
+          if [ "$(printf '%s\nGLIBC_2.35\n' "$need" | sort -V | tail -n1)" != "GLIBC_2.35" ]; then
+            echo "::error title=glibc::$p wymaga $need (dozwolone do GLIBC_2.35)"; exit 1
+          fi
+          if [ "$(printf '%s\nGLIBCXX_3.4.30\n' "$cxx" | sort -V | tail -n1)" != "GLIBCXX_3.4.30" ]; then
+            echo "::error title=libstdc++::$p wymaga $cxx (dozwolone do GLIBCXX_3.4.30)"; exit 1
+          fi
       - name: Końcówka logu (przy błędzie)
         if: failure()
         shell: bash

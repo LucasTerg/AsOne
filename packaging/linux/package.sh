@@ -8,8 +8,10 @@
 #   --no-build   użyj istniejących target/release/asone{,-cli}
 #   --install    po zbudowaniu zainstaluj Flatpak dla użytkownika i sprawdź `asone-cli --version`
 #
-# Potrzebne: cargo (np. wrapper anything-rust), curl; dla Flatpaka – samo polecenie `flatpak`
-# (flatpak-builder i SDK NIE są potrzebne: binarki są gotowe, pakowane przez build-init/build-finish).
+# Potrzebne: cargo (np. wrapper anything-rust), curl, python3 (rozpakowanie wtyczki WebGPU); dla
+# Flatpaka – samo polecenie `flatpak` (flatpak-builder i SDK NIE są potrzebne: binarki są gotowe,
+# pakowane przez build-init/build-finish).
+# Wtyczka WebGPU (akceleracja GPU modeli AI) trafia do usr/lib; WEBGPU_EP=0 – bez niej (modele na CPU).
 # MozJPEG z SIMD: FEATURES="--features nasm" (wymaga nasm w środowisku budowania).
 set -euo pipefail
 
@@ -28,7 +30,7 @@ for arg in "$@"; do
     appimage | flatpak | all) WHAT="$arg" ;;
     --no-build) BUILD=0 ;;
     --install) INSTALL=1 ;;
-    -h | --help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,15p' "$0"; exit 0 ;;
     *) echo "nieznany argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -58,6 +60,13 @@ sed -e "s/@VERSION@/$VERSION/" -e "s/@DATE@/$DATE/" "$HERE/$APP_ID.metainfo.xml.
 mkdir -p "$STAGE/share/icons"
 cp -R "$HERE/icons/hicolor" "$STAGE/share/icons/"
 install -m644 "$ROOT/README.md" "$STAGE/share/doc/asone/"
+# Wtyczka WebGPU ONNX Runtime (packaging/linux/webgpu-ep.sh): program szuka jej w ../lib.
+if [[ "${WEBGPU_EP:-1}" != 0 ]]; then
+  "$HERE/webgpu-ep.sh" "$WORK/webgpu-ep" "$ARCH"
+  mkdir -p "$STAGE/lib"
+  install -m755 "$WORK/webgpu-ep/libonnxruntime_providers_webgpu.so" "$STAGE/lib/"
+  install -m644 "$WORK/webgpu-ep/"onnxruntime-ep-webgpu-*.txt "$STAGE/share/doc/asone/"
+fi
 
 # ---- AppImage ------------------------------------------------------------------------------------
 build_appimage() {
@@ -74,7 +83,7 @@ build_appimage() {
   local lib path
   for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1 libX11-xcb.so.1 libXcursor.so.1 \
              libXrandr.so.2 libXi.so.6 libXrender.so.1 libXfixes.so.3 libXext.so.6; do
-    path="$(ldconfig -p 2>/dev/null | awk -v l="$lib" '$1 == l { print $NF; exit }')"
+    path="$(ldconfig -p 2>/dev/null | awk -v l="$lib" '$1 == l && !f { print $NF; f = 1 }')"
     if [[ -z "$path" || ! -e "$path" ]]; then
       echo "brak $lib w systemie budowania (pakiety libxkbcommon-x11-0, libxcursor1, libxrandr2, libxi6, libx11-xcb1)" >&2
       exit 1

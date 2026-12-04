@@ -322,7 +322,7 @@ mod tests {
         let img = asone_core::imageio::decode_path(&sample).unwrap();
         let small = asone_core::imageio::resize_rgba(&img, [400, 300], asone_core::imageio::lanczos3()).unwrap();
         let t = std::time::Instant::now();
-        let out = upscale(&small, Variant { style: Style::Photo, noise: Some(1), scale: 2 }, false, None).unwrap();
+        let out = upscale(&small, Variant { style: Style::Photo, noise: Some(1), scale: 2 }, crate::ai::test_gpu(), None).unwrap();
         eprintln!("waifu2x: {:?}, {:?} → {:?}", t.elapsed(), small.dimensions(), out.dimensions());
         if let Ok(p) = std::env::var("ASONE_W2X_OUT") {
             out.save(p).unwrap();

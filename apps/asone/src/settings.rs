@@ -495,7 +495,8 @@ pub struct Settings {
     pub ai_path_14: String,
     /// Ścieżka pliku RMBG-2.0 (pusta = domyślna w katalogu danych AsOne).
     pub ai_path_20: String,
-    /// Akceleracja GPU lokalnych modeli ONNX (DirectML na Windows, CoreML na macOS; z powrotem na CPU przy błędzie).
+    /// Akceleracja GPU lokalnych modeli ONNX (DirectML na Windows, CoreML na macOS, WebGPU na Linuksie;
+    /// z powrotem na CPU przy błędzie).
     pub ai_gpu: bool,
     /// Token Hugging Face (tylko do pobrania RMBG-2.0; zapisywany lokalnie).
     pub hf_token: String,
@@ -728,7 +729,7 @@ impl Settings {
 
     /// Czy lokalne modele ONNX (RMBG, LaMa, waifu2x) mają próbować akceleracji GPU z powrotem na CPU.
     pub fn ai_gpu_active(&self) -> bool {
-        self.ai_gpu && crate::ai::GPU_AVAILABLE
+        self.ai_gpu && crate::ai::gpu_available()
     }
 
     /// waifu2x widoczny: włączony i ta wersja uruchamia modele lokalnie.
@@ -1075,7 +1076,7 @@ mod tests {
         assert!(!s.ai_gpu_active());
 
         s.ai_gpu = true;
-        assert_eq!(s.ai_gpu_active(), crate::ai::GPU_AVAILABLE);
+        assert_eq!(s.ai_gpu_active(), crate::ai::gpu_available());
 
         s.reset_section(PrefsSection::Ai);
         assert!(!s.ai_gpu);

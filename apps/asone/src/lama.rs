@@ -169,7 +169,7 @@ mod tests {
             }
         }
         let t = std::time::Instant::now();
-        let out = inpaint(&model, &img, sel, false).unwrap();
+        let out = inpaint(&model, &img, sel, crate::ai::test_gpu()).unwrap();
         eprintln!("LaMa: {:?}", t.elapsed());
         if let Ok(p) = std::env::var("ASONE_LAMA_OUT") {
             out.save(p).unwrap();

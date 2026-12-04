@@ -22,6 +22,9 @@ pub mod history;
 pub mod instance;
 pub mod lama;
 pub mod loader;
+/// Węzły grafu ONNX bez wczytywania wag (wtyczka WebGPU na Linuksie).
+#[cfg(any(test, all(feature = "ai", target_os = "linux")))]
+pub mod onnx_graph;
 pub mod platform;
 pub mod prefs;
 pub mod renderer;
@@ -32,6 +35,9 @@ pub mod titlebar;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod update;
 pub mod waifu2x;
+/// Linux: akceleracja GPU modeli ONNX przez wtyczkę WebGPU ONNX Runtime.
+#[cfg(all(feature = "ai", target_os = "linux"))]
+pub mod webgpu_ep;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 

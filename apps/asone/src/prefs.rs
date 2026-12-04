@@ -185,17 +185,22 @@ fn gpu_accel_row(ui: &mut Ui, s: &mut Settings) {
     let pal = theme::p();
     row(ui, t!("Obliczenia"), |ui| {
         ui.vertical(|ui| {
-            let mut checked = s.ai_gpu && crate::ai::GPU_AVAILABLE;
-            if ui
-                .add_enabled(crate::ai::GPU_AVAILABLE, egui::Checkbox::new(&mut checked, t!("Akceleracja GPU (DirectML / CoreML)")))
-                .changed()
-            {
+            let available = crate::ai::gpu_available();
+            let mut checked = s.ai_gpu && available;
+            let label = if cfg!(target_os = "linux") {
+                t!("Akceleracja GPU (WebGPU / Vulkan)")
+            } else {
+                t!("Akceleracja GPU (DirectML / CoreML)")
+            };
+            if ui.add_enabled(available, egui::Checkbox::new(&mut checked, label)).changed() {
                 s.ai_gpu = checked;
             }
-            let note = if crate::ai::GPU_AVAILABLE {
+            let note = if available {
                 t!("Wspólne dla RMBG, LaMa i waifu2x; w razie błędu sterownika lub braku pamięci automatycznie wraca na procesor (CPU).")
+            } else if cfg!(target_os = "linux") {
+                t!("Potrzebna wtyczka WebGPU dołączana do paczek AsOne (libonnxruntime_providers_webgpu.so obok programu albo w ../lib) – tutaj jej brak, więc modele lokalne działają na procesorze (CPU).")
             } else {
-                t!("Dostępne na Windows (DirectML) i macOS (CoreML) – na tym systemie modele lokalne działają na procesorze (CPU).")
+                t!("Dostępne na Windows (DirectML), macOS (CoreML) i Linuksie (WebGPU) – na tym systemie modele lokalne działają na procesorze (CPU).")
             };
             ui.colored_label(pal.text_dim, egui::RichText::new(note).small());
         });

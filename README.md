@@ -227,6 +227,9 @@ packaging/linux/package.sh              # dist/AsOne-<wersja>-x86_64.AppImage + 
   `flatpak install --user dist/AsOne-<wersja>-x86_64.flatpak`. Uprawnienia: Wayland/X11, GPU, sieć
   (pobieranie modelu AI), foldery Obrazy / Pobrane / Dokumenty / Pulpit – bez wychodzenia poza
   piaskownicę (dlatego „Edytuj w GIMP” w Flatpaku tylko podpowiada, jak otworzyć plik).
+- **Wtyczka WebGPU** (akceleracja GPU modeli AI, [niżej](#akceleracja-gpu)) – `packaging/linux/webgpu-ep.sh`
+  pobiera przypiętą wersję z PyPI (z kontrolą SHA-256) do `usr/lib` w AppImage i Flatpaku, a w tar.gz
+  obok programu; `WEBGPU_EP=0` buduje paczki bez niej (modele liczą się wtedy na CPU).
 
 Wydania z GitHuba są budowane na Ubuntu 22.04 i wymagają tylko glibc ≥ 2.35 (np. Ubuntu 22.04,
 Debian 12, Linux Mint 21); libstdc++ z GCC 13 potrzebna gotowej bibliotece ONNX Runtime jest dołączona
@@ -318,6 +321,31 @@ RMBG-2.0 (BiRefNet) jest bardzo pamięciożerny: przed każdym przebiegiem progr
 pamięć (RAM + swap) i zamiast dać się zabić systemowi (OOM) pokazuje komunikat z propozycją
 RMBG-1.4. Model jest zwalniany z pamięci po 2 minutach bezczynności.
 
+### Akceleracja GPU
+
+Ustawienia › Preferencje › Usuwanie tła (AI) › **Akceleracja GPU** (domyślnie wyłączona) – wspólna
+dla RMBG, LaMa i waifu2x; przy błędzie sterownika albo braku pamięci program sam wraca na CPU.
+
+- **Windows** – DirectML, **macOS** – CoreML (wbudowane w ONNX Runtime).
+- **Linux** – WebGPU (Dawn → Vulkan) przez wtyczkę ONNX Runtime `libonnxruntime_providers_webgpu.so`
+  z pakietu [onnxruntime-ep-webgpu](https://pypi.org/project/onnxruntime-ep-webgpu/) (Microsoft, MIT;
+  glibc ≥ 2.28, x86_64 i aarch64). Jest w paczkach AsOne (`../lib` albo obok programu), ładowana
+  dopiero przy pierwszym użyciu GPU – program od niej nie zależy. Z systemu potrzebny jest tylko
+  Vulkan (`libvulkan.so.1` i sterownik karty, np. Mesa). Przy budowaniu ze źródeł:
+  `packaging/linux/webgpu-ep.sh target/release` albo `ASONE_WEBGPU_EP=/ścieżka/do/wtyczki.so`.
+  Dawn pozwala na 16 buforów w shaderze, więc węzły `Split` z 16 i więcej wyjściami (w RMBG-2.0: 50)
+  program wykrywa w pliku modelu i liczy na CPU, resztę na GPU.
+
+Pomiar (Steam Machine: Radeon RDNA3 / Navi 33, 12 wątków CPU; wyniki zgodne z CPU – maski RMBG
+co do bajtu, LaMa i waifu2x z różnicą najwyżej 1/255):
+
+| Model | CPU | GPU (WebGPU) |
+|---|---|---|
+| RMBG-1.4 | 0,9 s | 0,16 s |
+| RMBG-2.0 | 16 s | 10 s |
+| LaMa | 7,3 s | 6,1 s |
+| waifu2x ×2, 800×600 → 1600×1200 | 17 s | 4 s |
+
 Domyślne miejsce: `~/.local/share/asone/models/`. Lokalne modele BRIA (RMBG-1.4, 2.0) są darmowe
 do użytku niekomercyjnego; do zastosowań komercyjnych – umowa z BRIA albo RMBG-3.0 przez fal.ai
 (na stronie modelu: „Commercial use”, trenowany wyłącznie na licencjonowanych danych). 
@@ -330,6 +358,7 @@ do użytku niekomercyjnego; do zastosowań komercyjnych – umowa z BRIA albo RM
 | Przeglądarka | nie | tak (klucz zostaje w przeglądarce) | nie – Replicate blokuje zapytania ze stron WWW |
 Test na prawdziwym modelu: `cargo test -p asone rmbg14 -- --ignored`; pomiar pamięci:
 `ASONE_RMBG_MODEL=…/rmbg-2.0.onnx ASONE_RMBG_KIND=20 cargo test -p asone --release rmbg_pamiec -- --ignored --nocapture`.
+Te same testy na GPU: `ASONE_GPU=1` (na Linuksie z `ASONE_WEBGPU_EP=…/libonnxruntime_providers_webgpu.so`).
 
 ## Ograniczenia
 
@@ -345,6 +374,10 @@ Kod AsOne: **MIT albo Apache-2.0**, do wyboru – [LICENSE-MIT](LICENSE-MIT),
 Modele AI pobierane w programie mają własne licencje: BRIA RMBG-1.4 i 2.0 – bez umowy z BRIA tylko
 do użytku niekomercyjnego; RMBG-3.0 (fal.ai) i FLUX.1 Kontext (Replicate) – według warunków tych
 usług; LaMa – Apache-2.0; waifu2x – projekt nunif (MIT).
+
+Wtyczka WebGPU w paczkach dla Linuksa (onnxruntime-ep-webgpu, Microsoft) – MIT; licencje jej
+składników (m.in. Dawn – BSD-3-Clause) są w `onnxruntime-ep-webgpu-ThirdPartyNotices.txt` obok
+programu (tar.gz) albo w `share/doc/asone`.
 
 ## Wesprzyj projekt
 

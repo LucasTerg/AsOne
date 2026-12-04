@@ -54,6 +54,9 @@ pasted product name (`Mug-ASONE-Classic-1.jpg`, `-2.jpg`, …).
   RMBG-3.0 online via fal.ai (paid, commercial use); eraser and rectangle cut-out with undo / redo.
 - **AI tools** – LaMa retouch (removes dust, scratches, text and tags, locally), waifu2x upscaling
   (locally) and prompt-based editing with FLUX Kontext on Replicate (paid, optional).
+- **GPU acceleration** of the local models (optional, off by default) – DirectML on Windows, CoreML
+  on macOS, WebGPU (Vulkan) on Linux through the ONNX Runtime plugin bundled with the packages
+  (`onnxruntime-ep-webgpu`, MIT); falls back to the CPU on any error.
 - **Phone overlay** – adds a 500 px white strip and pastes a phone photo you can move and scale.
 - **Metadata panel** – where the file came from, copyright and license, AI markers, GPS; export
   strips all metadata.

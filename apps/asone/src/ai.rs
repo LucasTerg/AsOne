@@ -22,8 +22,22 @@ pub use crate::settings::AiModel;
 
 /// Czy ta kompilacja potrafi uruchomić model lokalnie (ONNX Runtime: Linux, Windows, macOS).
 pub const AVAILABLE: bool = cfg!(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")));
-/// Czy ta kompilacja obsługuje akcelerację GPU dla lokalnych modeli ONNX (DirectML na Windows, CoreML na macOS).
-pub const GPU_AVAILABLE: bool = cfg!(all(feature = "ai", any(target_os = "windows", target_os = "macos")));
+/// Czy lokalne modele ONNX mogą liczyć na GPU: DirectML (Windows), CoreML (macOS), WebGPU (Linux –
+/// gdy obok programu jest wtyczka ONNX Runtime, [`crate::webgpu_ep`]).
+pub fn gpu_available() -> bool {
+    #[cfg(all(feature = "ai", any(target_os = "windows", target_os = "macos")))]
+    {
+        true
+    }
+    #[cfg(all(feature = "ai", target_os = "linux"))]
+    {
+        crate::webgpu_ep::plugin_path().is_some()
+    }
+    #[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
+    {
+        false
+    }
+}
 /// RMBG-3.0 online (fal.ai) – wszędzie, także w przeglądarce (fal.ai pozwala na zapytania z przeglądarek).
 pub const FAL_AVAILABLE: bool = true;
 /// Edycja przez Replicate – wszędzie poza przeglądarką (Replicate blokuje zapytania z przeglądarek).
@@ -94,8 +108,13 @@ pub fn free_memory_bytes() -> Option<u64> {
 }
 
 /// Przed przebiegiem: czy starczy pamięci (z zapasem 1 GB), żeby system nie zabił programu.
+/// `on_gpu` – wczytana sesja liczy na GPU: bufory przebiegu są już przydzielone (w pamięci karty albo,
+/// przy pamięci wspólnej z procesorem, w RAM) i kolejny przebieg prawie nic nie dokłada.
 #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-fn check_memory(model: AiModel, loaded: bool) -> Result<(), AiError> {
+fn check_memory(model: AiModel, loaded: bool, on_gpu: bool) -> Result<(), AiError> {
+    if loaded && on_gpu {
+        return Ok(());
+    }
     let (weights, run) = memory_need_gb(model);
     let need_gb = run + if loaded { 0.0 } else { weights };
     if need_gb < 2.0 {
@@ -239,35 +258,18 @@ fn open_with_fallback<S, E: std::fmt::Display>(
 #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 pub(crate) type OrtSession = FallbackSession<ort::session::Session>;
 
-#[cfg(all(feature = "ai", target_os = "windows"))]
-fn gpu_ep() -> Option<ort::ep::ExecutionProviderDispatch> {
-    Some(ort::ep::DirectML::default().build().error_on_failure())
-}
-
-#[cfg(all(feature = "ai", target_os = "macos"))]
-fn gpu_ep() -> Option<ort::ep::ExecutionProviderDispatch> {
-    Some(ort::ep::CoreML::default().build().error_on_failure())
-}
-
-#[cfg(all(feature = "ai", target_os = "linux"))]
-fn gpu_ep() -> Option<ort::ep::ExecutionProviderDispatch> {
-    None
-}
-
+/// Wspólne ustawienia sesji (CPU i GPU).
 #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-fn build_session_with_eps(
+fn session_builder(
     env: &ort::environment::Environment,
-    model: &Path,
     threads: usize,
     prepacking: bool,
-    eps: &[ort::ep::ExecutionProviderDispatch],
-) -> Result<ort::session::Session, String> {
-    let err = |e: ort::Error| e.to_string();
+) -> Result<ort::session::builder::SessionBuilder, String> {
     let e2 = |e: ort::Error<ort::session::builder::SessionBuilder>| e.to_string();
     // Oszczędzanie pamięci i zgodność z DirectML: tryb sekwencyjny, bez wzorca pamięci
     // oraz bez areny CPU (arena trzyma szczyt zużycia na zawsze).
     let mut builder = ort::session::Session::builder(env)
-        .map_err(err)?
+        .map_err(|e| e.to_string())?
         .with_intra_threads(threads)
         .map_err(e2)?
         .with_parallel_execution(false)
@@ -277,11 +279,50 @@ fn build_session_with_eps(
     if !prepacking {
         builder = builder.with_prepacking(false).map_err(e2)?;
     }
+    Ok(builder)
+}
+
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn cpu_ep() -> ort::ep::ExecutionProviderDispatch {
+    ort::ep::CPU::default().with_arena_allocator(false).build()
+}
+
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn build_session_with_eps(
+    builder: ort::session::builder::SessionBuilder,
+    model: &Path,
+    eps: &[ort::ep::ExecutionProviderDispatch],
+) -> Result<ort::session::Session, String> {
     builder
         .with_execution_providers(eps)
-        .map_err(e2)?
+        .map_err(|e| e.to_string())?
         .commit_from_file(model)
-        .map_err(err)
+        .map_err(|e| e.to_string())
+}
+
+/// Sesja na GPU (z CPU dla węzłów, których GPU nie liczy): DirectML na Windows, CoreML na macOS.
+#[cfg(all(feature = "ai", any(target_os = "windows", target_os = "macos")))]
+fn build_gpu_session(
+    env: &ort::environment::Environment,
+    builder: ort::session::builder::SessionBuilder,
+    model: &Path,
+) -> Result<ort::session::Session, String> {
+    let _ = env;
+    #[cfg(target_os = "windows")]
+    let gpu = ort::ep::DirectML::default().build().error_on_failure();
+    #[cfg(target_os = "macos")]
+    let gpu = ort::ep::CoreML::default().build().error_on_failure();
+    build_session_with_eps(builder, model, &[gpu, cpu_ep()])
+}
+
+/// Sesja na GPU przez wtyczkę WebGPU (Linux).
+#[cfg(all(feature = "ai", target_os = "linux"))]
+fn build_gpu_session(
+    env: &ort::environment::Environment,
+    builder: ort::session::builder::SessionBuilder,
+    model: &Path,
+) -> Result<ort::session::Session, String> {
+    crate::webgpu_ep::build_session(env, builder, model)
 }
 
 /// Współdzielone środowisko ONNX Runtime (w `ort` dozwolone jest tylko jedno na cały proces).
@@ -301,7 +342,7 @@ fn ort_env() -> Result<&'static ort::environment::Environment, String> {
     Ok(ENV.get().expect("ort env initialized"))
 }
 
-/// Otwiera sesję ONNX Runtime z opcjonalną akceleracją GPU (DirectML / CoreML) i automatycznym
+/// Otwiera sesję ONNX Runtime z opcjonalną akceleracją GPU (DirectML / CoreML / WebGPU) i automatycznym
 /// powrotem na CPU, jeśli rejestracja lub kompilacja grafu dla GPU się nie powiedzie.
 #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 pub(crate) fn open_ort_session(model: &Path, prefer_gpu: bool, prepacking: bool) -> Result<OrtSession, String> {
@@ -309,19 +350,21 @@ pub(crate) fn open_ort_session(model: &Path, prefer_gpu: bool, prepacking: bool)
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let (session, used_gpu) = open_with_fallback(
         prefer_gpu,
-        GPU_AVAILABLE,
+        gpu_available(),
         model,
-        || {
-            let gpu = gpu_ep().ok_or_else(|| "akceleracja GPU niedostępna".to_string())?;
-            let cpu = ort::ep::CPU::default().with_arena_allocator(false).build();
-            build_session_with_eps(env, model, threads, prepacking, &[gpu, cpu])
-        },
-        || {
-            let cpu = ort::ep::CPU::default().with_arena_allocator(false).build();
-            build_session_with_eps(env, model, threads, prepacking, &[cpu])
-        },
+        || build_gpu_session(env, session_builder(env, threads, prepacking)?, model),
+        || build_session_with_eps(session_builder(env, threads, prepacking)?, model, &[cpu_ep()]),
     )?;
+    #[cfg(test)]
+    eprintln!("{}: {}", model.display(), if used_gpu { "GPU" } else { "CPU" });
     Ok(FallbackSession::new(session, used_gpu))
+}
+
+/// Testy na prawdziwych modelach: `ASONE_GPU=1` – z akceleracją GPU (na Linuksie z wtyczką
+/// w `ASONE_WEBGPU_EP`), inaczej na CPU.
+#[cfg(test)]
+pub(crate) fn test_gpu() -> bool {
+    std::env::var("ASONE_GPU").as_deref() == Ok("1")
 }
 
 #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
@@ -374,15 +417,16 @@ impl BackgroundRemover for OnnxBackgroundRemover {
         }
         #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         {
-            let prefer_gpu = use_gpu && GPU_AVAILABLE;
+            let prefer_gpu = use_gpu && gpu_available();
             let input = preprocess(image, model).map_err(AiError::Inference)?;
             let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
             let loaded = guard.as_ref().is_some_and(|(p, g, s)| p == path && *g == prefer_gpu && s.is_open());
+            let on_gpu = loaded && guard.as_ref().is_some_and(|(_, _, s)| s.used_gpu);
             if !loaded && guard.take().is_some() {
                 // Inny model albo zmiana trybu GPU/CPU: zwolnij go przed wczytaniem nowego (nie trzymaj dwóch naraz).
                 trim_heap();
             }
-            check_memory(model, loaded)?;
+            check_memory(model, loaded, on_gpu)?;
             if !loaded {
                 let ort = open_ort_session(path, prefer_gpu, false).map_err(AiError::Inference)?;
                 *guard = Some((path.to_path_buf(), prefer_gpu, ort));
@@ -412,7 +456,7 @@ pub struct AiJob {
     pub full_size: [u32; 2],
     pub model: AiModel,
     pub path: PathBuf,
-    /// Czy próbować akceleracji GPU (DirectML / CoreML) z powrotem na CPU.
+    /// Czy próbować akceleracji GPU (DirectML / CoreML / WebGPU) z powrotem na CPU.
     pub use_gpu: bool,
     /// Oryginał – model online dostaje zdjęcie w wyższej rozdzielczości niż `image`.
     pub source: ImageSource,
@@ -737,7 +781,7 @@ mod tests {
         let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/sample/produkt-1.jpg");
         let img = asone_core::imageio::decode_path(&sample).unwrap();
         let t = std::time::Instant::now();
-        let mask = OnnxBackgroundRemover::default().predict_mask(AiModel::Rmbg14, &path, &img, false).unwrap();
+        let mask = OnnxBackgroundRemover::default().predict_mask(AiModel::Rmbg14, &path, &img, test_gpu()).unwrap();
         eprintln!("RMBG-1.4: {:?}", t.elapsed());
         if let Ok(out) = std::env::var("ASONE_MASK_OUT") {
             mask.save(out).unwrap();
@@ -768,7 +812,7 @@ mod tests {
         let remover = OnnxBackgroundRemover::default();
         for i in 0..3 {
             let t = std::time::Instant::now();
-            remover.predict_mask(model, &path, &img, false).unwrap();
+            remover.predict_mask(model, &path, &img, test_gpu()).unwrap();
             eprintln!("{model:?} przebieg {i}: {:?} · {} · {}", t.elapsed(), status("VmRSS"), status("VmHWM"));
         }
         remover.release();

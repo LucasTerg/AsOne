@@ -695,7 +695,9 @@ pub static EN: &[(&str, &str)] = &[
     ("Obliczenia", "Compute"),
     ("Akceleracja GPU (DirectML / CoreML)", "GPU acceleration (DirectML / CoreML)"),
     ("Wspólne dla RMBG, LaMa i waifu2x; w razie błędu sterownika lub braku pamięci automatycznie wraca na procesor (CPU).", "Shared across RMBG, LaMa and waifu2x; automatically falls back to CPU on driver error or insufficient memory."),
-    ("Dostępne na Windows (DirectML) i macOS (CoreML) – na tym systemie modele lokalne działają na procesorze (CPU).", "Available on Windows (DirectML) and macOS (CoreML) – on this system local models run on CPU."),
+    ("Akceleracja GPU (WebGPU / Vulkan)", "GPU acceleration (WebGPU / Vulkan)"),
+    ("Potrzebna wtyczka WebGPU dołączana do paczek AsOne (libonnxruntime_providers_webgpu.so obok programu albo w ../lib) – tutaj jej brak, więc modele lokalne działają na procesorze (CPU).", "Needs the WebGPU plugin shipped in AsOne packages (libonnxruntime_providers_webgpu.so next to the program or in ../lib) – it is missing here, so local models run on CPU."),
+    ("Dostępne na Windows (DirectML), macOS (CoreML) i Linuksie (WebGPU) – na tym systemie modele lokalne działają na procesorze (CPU).", "Available on Windows (DirectML), macOS (CoreML) and Linux (WebGPU) – on this system local models run on CPU."),
     // --- Jedno okno programu, „Zapisz” (nadpisanie pliku), eksport PNG / WebP ---
     ("Bez tła – plik PNG / WebP zachowa przezroczystość.", "No background – the PNG / WebP file will keep the transparency."),
     ("Format plików", "File format"),
