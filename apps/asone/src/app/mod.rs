@@ -417,10 +417,16 @@ impl AsOneApp {
         self.add_sources(sources, 0);
         // Także zdjęcia, które już były na liście (np. po zamknięciu zakładki) – open_doc
         // tylko aktywuje istniejącą zakładkę, bez duplikatu.
-        let ids: Vec<DocId> = keys
-            .iter()
-            .filter_map(|k| self.order.iter().copied().find(|id| self.docs.get(id).is_some_and(|d| d.source.key() == *k)))
-            .collect();
+        // Klucz ścieżki to `canonicalize` (zapytanie do dysku) – liczony raz na zdjęcie z listy,
+        // a nie przy każdym porównaniu (setki plików z „Otwórz za pomocą”).
+        // Przy powtórzonym kluczu – pierwsze zdjęcie w kolejności listy (jak wcześniej `find`).
+        let mut by_key: HashMap<String, DocId> = HashMap::new();
+        for id in &self.order {
+            if let Some(d) = self.docs.get(id) {
+                by_key.entry(d.source.key()).or_insert(*id);
+            }
+        }
+        let ids: Vec<DocId> = keys.iter().filter_map(|k| by_key.get(k).copied()).collect();
         for id in ids {
             self.open_doc(id);
         }
@@ -970,7 +976,8 @@ impl AsOneApp {
         if actual {
             self.menu_action(ctx, MenuAction::ActualSize, open);
         }
-        let Some(doc) = self.active_doc.and_then(|id| self.docs.get_mut(&id)) else { return };
+        // W trakcie zapisu („Zapisz”) zdjęcie jest zablokowane – zmiana maski przepadłaby po ponownym wczytaniu.
+        let Some(doc) = self.active_doc.and_then(|id| self.docs.get_mut(&id)).filter(|d| d.busy.is_none()) else { return };
         if delete && let (Some(sel), Some(size)) = (doc.selection, doc.src_size()) {
             doc.begin_mask_change();
             let dirty = fill_rect(&mut doc.mask_cpu, size, sel, if shift { 255 } else { 0 });
