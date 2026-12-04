@@ -61,7 +61,8 @@ pasted product name (`Mug-ASONE-Classic-1.jpg`, `-2.jpg`, …).
   the background removed and “White background” off, the removed background and margins stay
   transparent.
 - **Save** (photo context menu, desktop) – writes the crop, margins, background and layer into the
-  open file itself, in its own format; the previous version goes to the system trash.
+  open file itself, in its own format; the new version is written first, then the previous one goes
+  to the system trash (if the trash is unavailable, nothing is overwritten).
 - **Single program window** (Preferences › Interface, off by default) – photos opened from the file
   manager while AsOne is running go to the open window instead of a new one.
 - **Rename only**, ZIP and PDF export, recently opened folders on the start screen.

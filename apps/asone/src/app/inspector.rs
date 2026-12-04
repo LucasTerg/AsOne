@@ -139,9 +139,15 @@ impl AsOneApp {
         let mut phone = None;
         let mut apply_all = false;
         let mut auto_crop = false;
+        let saving = self.is_saving(id);
         {
             let Some(doc) = self.docs.get_mut(&id) else { return };
             ui.label(RichText::new(&doc.file_name).strong().size(14.0));
+            if saving {
+                // Zapis bierze kadr i marginesy z chwili kliknięcia, a po nim zdjęcie wczytuje się od nowa.
+                ui.colored_label(pal.warning, t!("Zapisywanie… – edycja wróci po zapisie."));
+                ui.disable();
+            }
             if let Some((n, name)) = numbering.get(&id) {
                 ui.colored_label(pal.accent, format!("#{n} » {}", name.as_deref().unwrap_or(t!("(wklej nazwę)"))));
             }
@@ -685,7 +691,8 @@ impl AsOneApp {
             let (edits, linked) = (src_doc.edits.clone(), src_doc.margins_linked);
             let with_crop = self.copy_crop_too;
             for other in open.iter().filter(|o| **o != id) {
-                if let Some(d) = self.docs.get_mut(other) {
+                // Zdjęcie w trakcie pracy w tle (np. zapisu) dostałoby ustawienia, które potem przepadną.
+                if let Some(d) = self.docs.get_mut(other).filter(|d| d.busy.is_none()) {
                     d.edits.margins = edits.margins;
                     d.edits.bg_color = edits.bg_color;
                     d.margins_linked = linked;

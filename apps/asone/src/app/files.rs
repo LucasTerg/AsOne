@@ -402,6 +402,8 @@ impl AsOneApp {
             Some(t!("Zmiana nazw plików działa w wersji desktopowej"))
         } else if self.export.is_some() {
             Some(t!("Trwa eksport"))
+        } else if self.any_saving() {
+            Some(t!("Trwa zapisywanie"))
         } else if open.is_empty() {
             Some(t!("Otwórz zdjęcia w zakładkach (kliknij miniaturę)"))
         } else if !self.settings.has_effective_name(&self.base_name) {
@@ -430,6 +432,11 @@ impl AsOneApp {
 
     /// Wykonuje zatwierdzoną zmianę nazw i podmienia ścieżki w dokumentach.
     pub(super) fn apply_rename(&mut self, plans: Vec<(DocId, asone_core::rename::RenamePlan)>) {
+        // „Zapisz” pisze pod ścieżką z chwili kliknięcia – zmiana nazwy w trakcie rozjechałaby plik i zakładkę.
+        if self.any_saving() {
+            self.toast(t!("Trwa zapisywanie – zmień nazwy, gdy się skończy"), true);
+            return;
+        }
         let only: Vec<_> = plans.iter().map(|(_, p)| p.clone()).collect();
         let results = asone_core::rename::rename_files(&only);
         let (mut changed, mut errors) = (0, Vec::new());
@@ -452,6 +459,24 @@ impl AsOneApp {
             [] => self.toast(t!("Zmieniono nazwy plików: {n}", n = changed), false),
             [first, ..] => self.toast(t!("Zmieniono: {n} · błędy: {errors} – {first}", n = changed, errors = errors.len(), first = first), true),
         }
+    }
+
+    /// Czy zdjęcie jest właśnie zapisywane („Zapisz”) – wtedy jego edycja jest zablokowana.
+    pub(super) fn is_saving(&self, id: DocId) -> bool {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        return self.saving.iter().any(|s| s.id == id);
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+        {
+            let _ = id;
+            false
+        }
+    }
+
+    pub(super) fn any_saving(&self) -> bool {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        return !self.saving.is_empty();
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+        false
     }
 
     /// „Zapisz”: obraz wynikowy w miejsce otwartego pliku (desktop); po zapisie zdjęcie wczytuje się
@@ -523,9 +548,9 @@ impl AsOneApp {
                     let text = if saved.trashed {
                         t!("Zapisano {name} ({kb} KB) – poprzednia wersja jest w koszu", name = name, kb = kb)
                     } else {
-                        t!("Zapisano {name} ({kb} KB) – poprzedniej wersji nie udało się przenieść do kosza", name = name, kb = kb)
+                        t!("Zapisano {name} ({kb} KB)", name = name, kb = kb)
                     };
-                    self.toast(text, !saved.trashed);
+                    self.toast(text, false);
                 }
                 Err(e) => self.toast(t!("Nie zapisano {name}: {e}", name = name, e = crate::i18n::tr_core(&e)), true),
             }

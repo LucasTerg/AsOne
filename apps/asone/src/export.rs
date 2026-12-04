@@ -232,7 +232,7 @@ pub fn start_export(items: Vec<ExportItem>, settings: ExportSettings, ctx: egui:
     rx
 }
 
-/// Wynik „Zapisz”: rozmiar pliku i czy poprzednia wersja trafiła do kosza.
+/// Wynik „Zapisz”: rozmiar pliku i czy poprzednia wersja trafiła do kosza (`false` – pliku już nie było).
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 #[derive(Debug)]
 pub struct SavedInPlace {
@@ -242,8 +242,12 @@ pub struct SavedInPlace {
 
 /// „Zapisz”: obraz wynikowy (kadr, marginesy, tło, maska, warstwa) w miejsce otwartego pliku, w jego
 /// formacie (po rozszerzeniu), bez zmniejszania i limitów eksportu. JPEG w jakości `quality`, pozostałe
-/// bezstratnie z przezroczystością. Poprzednia wersja trafia najpierw do systemowego kosza – gdy kosz
-/// nie działa (np. dysk bez kosza), plik jest i tak nadpisywany, a wynik to zgłasza.
+/// bezstratnie z przezroczystością.
+///
+/// Kolejność chroni oryginał: nowa wersja najpierw w pełni zapisana obok (plik tymczasowy z nazwą
+/// unikalną dla procesu i zapisu), potem poprzednia do systemowego kosza, na końcu zamiana nazw. Gdy
+/// kosz nie działa – nic nie jest nadpisywane; gdy nie uda się ostatnia zamiana – nowa wersja zostaje
+/// w pliku tymczasowym, a błąd podaje jego nazwę.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub fn save_in_place(
     shared: std::sync::Arc<crate::renderer::GpuShared>,
@@ -271,16 +275,51 @@ pub fn save_in_place(
                 asone_core::jpeg::encode_jpeg(&pixels, size, quality.clamp(1, 100))?
             };
             drop(pixels);
-            let trashed = target.exists() && crate::platform::move_to_trash(std::slice::from_ref(&target)).is_ok();
-            asone_core::batch::write_atomic(&target, &bytes).map_err(|e| {
-                if trashed { t!("{e} – poprzednia wersja pliku jest w koszu", e = crate::i18n::tr_core(&e)) } else { e }
-            })?;
-            Ok(SavedInPlace { bytes: bytes.len() as u64, trashed })
+            replace_with_backup(&target, &bytes, |path| crate::platform::move_to_trash(std::slice::from_ref(&path.to_path_buf())))
+                .map(|trashed| SavedInPlace { bytes: bytes.len() as u64, trashed })
         })();
         let _ = tx.send(result);
         ctx.request_repaint();
     });
     rx
+}
+
+/// Podmiana pliku z kopią poprzedniej wersji (`backup` – np. do kosza). Zwraca, czy była poprzednia
+/// wersja. Patrz [`save_in_place`].
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn replace_with_backup(
+    target: &std::path::Path,
+    bytes: &[u8],
+    backup: impl FnOnce(&std::path::Path) -> Result<(), String>,
+) -> Result<bool, String> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let staging = target.with_file_name(format!(".{name}.asone-{}-{n}.part", std::process::id()));
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&staging)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&staging);
+        return Err(t!("Błąd zapisu: {e} – nic nie nadpisano", e = e));
+    }
+    let existed = target.exists();
+    if existed && let Err(e) = backup(target) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(t!("{e} – poprzedniej wersji nie da się przenieść do kosza, więc nic nie nadpisano", e = crate::i18n::tr_core(&e)));
+    }
+    std::fs::rename(&staging, target).map_err(|e| {
+        t!(
+            "Błąd zapisu: {e} – poprzednia wersja jest w koszu, nowa w pliku {staging}",
+            e = e,
+            staging = staging.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        )
+    })?;
+    Ok(existed)
 }
 
 #[cfg(test)]
@@ -323,5 +362,28 @@ mod tests {
         assert_eq!(img.get_pixel(50, 50)[3], 0, "przezroczyste tło nad smartfonem");
         let p = img.get_pixel(50, 200).0;
         assert!(p[3] == 255 && p[2] > 150, "smartfon: {p:?}");
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    #[test]
+    fn zapisz_z_kopia_poprzedniej_wersji() {
+        let dir = std::env::temp_dir().join(format!("asone-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("Kubek.jpg");
+        let backup_dir = dir.join("kosz");
+        std::fs::create_dir_all(&backup_dir).unwrap();
+        std::fs::write(&target, b"stary").unwrap();
+        let to_backup = |p: &std::path::Path| std::fs::rename(p, backup_dir.join("Kubek.jpg")).map_err(|e| e.to_string());
+        assert_eq!(replace_with_backup(&target, b"nowy", to_backup), Ok(true));
+        assert_eq!(std::fs::read(&target).unwrap(), b"nowy");
+        assert_eq!(std::fs::read(backup_dir.join("Kubek.jpg")).unwrap(), b"stary");
+
+        // Kosz nie działa – oryginał zostaje, bez plików tymczasowych.
+        let err = replace_with_backup(&target, b"trzeci", |_| Err("Kosz: brak".into())).unwrap_err();
+        assert!(err.contains("Kosz: brak"), "{err}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"nowy");
+        let leftovers = std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".part")).count();
+        assert_eq!(leftovers, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -117,8 +117,9 @@ jakości – za duży plik jest zmniejszany.
 **Zapisz** (menu pod prawym przyciskiem na zdjęciu, desktop) – świadomy wyjątek od zasady wyżej:
 zapisuje kadr, marginesy, tło i warstwę do otwartego pliku na dysku, pod jego obecną nazwą i w jego
 formacie (JPG, PNG, WebP, TIFF, BMP; AVIF – tylko przez eksport). Przydaje się, gdy trzeba przerwać
-pracę w połowie. Poprzednia wersja pliku trafia do systemowego kosza, a zdjęcie wczytuje się z dysku
-od nowa.
+pracę w połowie. Nowa wersja jest najpierw w całości zapisywana obok, potem poprzednia trafia do
+systemowego kosza, a zdjęcie wczytuje się z dysku od nowa. Gdy kosz nie działa (np. dysk bez kosza),
+nic nie jest nadpisywane. Na czas zapisu edycja zdjęcia i zmiana nazw są zablokowane.
 
 **Ustawienia › Preferencje**: *Interfejs* (język: jak w systemie, polski albo angielski; 17 motywów z „Jak w systemie” – jasny albo ciemny według ustawień systemu, w tym Sepia, kolor
 płótna, skala interfejsu − / +, zakładki zdjęć na górze lub na dole, na zakładce pełna nazwa albo

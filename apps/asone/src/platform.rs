@@ -211,6 +211,9 @@ pub const CAN_HOVER_PASTE: bool = !cfg!(target_os = "android");
 pub const CAN_PASTE_IMAGE: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
 /// „Zapisz” (nadpisanie otwartego pliku, poprzednia wersja do kosza) – desktop.
 pub const CAN_SAVE_IN_PLACE: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
+/// Zmienna środowiskowa: zawsze nowe okno, bez przekazywania plików działającemu (np. nowa wersja
+/// uruchamiana po aktualizacji, gdy stare okno jeszcze nasłuchuje).
+pub const NEW_WINDOW_ENV: &str = "ASONE_NEW_WINDOW";
 /// Jedno okno programu (pliki z menedżera plików do już otwartego okna) – desktop.
 pub const CAN_SINGLE_INSTANCE: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
 /// „Wklej smartfon z pliku…” – desktop i przeglądarka.

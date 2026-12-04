@@ -5,8 +5,13 @@
 //! uruchomienie (np. „Otwórz” w Dolphinie) najpierw próbuje przekazać pliki temu oknu: gdy dostanie
 //! potwierdzenie, kończy się bez otwierania nowego okna. O tym, czy pliki zostaną przejęte, decyduje
 //! więc działające okno – z wyłączoną opcją nie nasłuchuje i każde uruchomienie otwiera nowe okno.
+//!
+//! Token nie jest wysyłany: uruchomienie wysyła losowe wyzwanie, okno odpowiada skrótem SHA-256
+//! (token + wyzwanie) i dopiero gdy się zgadza – czyli po drugiej stronie jest AsOne z tym samym
+//! plikiem – idą ścieżki z własnym skrótem. Obcy program na porcie po starym pliku nie dostanie więc
+//! ani ścieżek, ani tokenu. Potwierdzenie przychodzi dopiero po dodaniu plików do kolejki okna.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,10 +19,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crossbeam_channel::Receiver;
+use sha2::{Digest, Sha256};
 
 const INFO_FILE: &str = "instance";
-/// Ustawiona (np. przy uruchomieniu nowej wersji po aktualizacji) – zawsze nowe okno, bez przekazywania.
-pub const NEW_WINDOW_ENV: &str = "ASONE_NEW_WINDOW";
 const ACK: &[u8] = b"asone-ok";
 /// Górna granica wiadomości (lista ścieżek) – chroni przed zalaniem pamięci.
 const MAX_MESSAGE: u64 = 16 * 1024 * 1024;
@@ -30,7 +34,7 @@ fn info_path() -> Option<PathBuf> {
 /// Wołane w `main` przed otwarciem okna: `true` – działające okno przejęło pliki (lista może być
 /// pusta – wtedy tylko wychodzi na wierzch), więc nowe okno nie jest potrzebne.
 pub fn forward(paths: &[PathBuf]) -> bool {
-    if std::env::var_os(NEW_WINDOW_ENV).is_some() {
+    if std::env::var_os(crate::platform::NEW_WINDOW_ENV).is_some() {
         return false;
     }
     let Some(info) = info_path() else { return false };
@@ -42,15 +46,40 @@ fn forward_via(info: &Path, paths: &[PathBuf]) -> bool {
     let Ok(text) = std::fs::read_to_string(info) else { return false };
     let Some((port, token)) = parse_info(&text) else { return false };
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else { return false };
+    let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else { return false };
     let _ = stream.set_read_timeout(Some(TIMEOUT));
     let _ = stream.set_write_timeout(Some(TIMEOUT));
-    if stream.write_all(&encode_message(token, paths)).is_err() || stream.shutdown(Shutdown::Write).is_err() {
+    let challenge = new_token();
+    let mut reader = BufReader::new(&stream);
+    let mut writer = &stream;
+    if writer.write_all(format!("{challenge}\n").as_bytes()).is_err() {
+        return false;
+    }
+    // Druga strona musi znać token – inaczej to nie nasze okno i nic więcej nie wysyłamy.
+    if read_line(&mut reader).as_deref() != Some(proof("okno", token, &challenge).as_bytes()) {
+        return false;
+    }
+    let mut msg = format!("{}\n", proof("start", token, &challenge)).into_bytes();
+    msg.extend_from_slice(&encode_paths(paths));
+    if writer.write_all(&msg).is_err() || stream.shutdown(Shutdown::Write).is_err() {
         return false;
     }
     let mut ack = Vec::new();
-    let _ = stream.take(ACK.len() as u64).read_to_end(&mut ack);
+    let _ = reader.take(ACK.len() as u64).read_to_end(&mut ack);
     ack == ACK
+}
+
+/// Skrót SHA-256 (hex) roli, tokenu i wyzwania – dowód znajomości tokenu bez jego ujawniania.
+fn proof(role: &str, token: &str, challenge: &str) -> String {
+    let digest = Sha256::new().chain_update(role).chain_update([0]).chain_update(token).chain_update([0]).chain_update(challenge).finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Jedna linia (bez `\n`), najwyżej 256 bajtów.
+fn read_line(reader: &mut impl BufRead) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    reader.take(256).read_until(b'\n', &mut line).ok()?;
+    (line.pop() == Some(b'\n')).then_some(line)
 }
 
 fn parse_info(text: &str) -> Option<(u16, &str)> {
@@ -59,9 +88,9 @@ fn parse_info(text: &str) -> Option<(u16, &str)> {
     (!token.is_empty()).then_some((port.parse().ok()?, token))
 }
 
-/// `token\n` + ścieżki zakończone bajtem 0.
-fn encode_message(token: &str, paths: &[PathBuf]) -> Vec<u8> {
-    let mut msg = format!("{token}\n").into_bytes();
+/// Ścieżki zakończone bajtem 0.
+fn encode_paths(paths: &[PathBuf]) -> Vec<u8> {
+    let mut msg = Vec::new();
     for p in paths {
         msg.extend_from_slice(&path_bytes(p));
         msg.push(0);
@@ -69,12 +98,8 @@ fn encode_message(token: &str, paths: &[PathBuf]) -> Vec<u8> {
     msg
 }
 
-fn decode_message(msg: &[u8], token: &str) -> Option<Vec<PathBuf>> {
-    let nl = msg.iter().position(|&b| b == b'\n')?;
-    if &msg[..nl] != token.as_bytes() {
-        return None;
-    }
-    Some(msg[nl + 1..].split(|&b| b == 0).filter(|p| !p.is_empty()).map(path_from_bytes).collect())
+fn decode_paths(msg: &[u8]) -> Vec<PathBuf> {
+    msg.split(|&b| b == 0).filter(|p| !p.is_empty()).map(path_from_bytes).collect()
 }
 
 #[cfg(unix)]
@@ -146,17 +171,26 @@ impl Server {
                 if stop2.load(Ordering::Relaxed) {
                     break;
                 }
-                let Ok(mut stream) = stream else { continue };
+                let Ok(stream) = stream else { continue };
                 let _ = stream.set_read_timeout(Some(TIMEOUT));
                 let _ = stream.set_write_timeout(Some(TIMEOUT));
-                let mut msg = Vec::new();
-                if (&mut stream).take(MAX_MESSAGE).read_to_end(&mut msg).is_err() {
+                let mut reader = BufReader::new(&stream);
+                let mut writer = &stream;
+                let Some(challenge) = read_line(&mut reader).and_then(|c| String::from_utf8(c).ok()) else { continue };
+                if writer.write_all(format!("{}\n", proof("okno", &token2, &challenge)).as_bytes()).is_err() {
                     continue;
                 }
-                if let Some(paths) = decode_message(&msg, &token2) {
-                    let _ = stream.write_all(ACK);
-                    let _ = tx.send(paths);
+                if read_line(&mut reader).as_deref() != Some(proof("start", &token2, &challenge).as_bytes()) {
+                    continue;
+                }
+                let mut msg = Vec::new();
+                if (&mut reader).take(MAX_MESSAGE).read_to_end(&mut msg).is_err() {
+                    continue;
+                }
+                // Potwierdzenie dopiero, gdy pliki są w kolejce okna (inaczej uruchomienie otworzy własne).
+                if tx.send(decode_paths(&msg)).is_ok() {
                     ctx.request_repaint();
+                    let _ = writer.write_all(ACK);
                 }
             }
         });
@@ -219,15 +253,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wiadomosc_w_obie_strony() {
+    fn sciezki_i_plik_okna() {
         let paths = vec![PathBuf::from("/zdjęcia/Kubek ASONE.jpg"), PathBuf::from("/a/b.png")];
-        let msg = encode_message("abc", &paths);
-        assert_eq!(decode_message(&msg, "abc"), Some(paths));
-        assert_eq!(decode_message(&msg, "zly"), None);
-        assert_eq!(decode_message(b"abc\n", "abc"), Some(Vec::new()));
+        assert_eq!(decode_paths(&encode_paths(&paths)), paths);
+        assert_eq!(decode_paths(b""), Vec::<PathBuf>::new());
         assert_eq!(parse_info("4567 tok\n"), Some((4567, "tok")));
         assert_eq!(parse_info("bez-portu"), None);
         assert_eq!(parse_info("12 "), None);
+        // Dowód zależy od roli, tokenu i wyzwania.
+        assert_ne!(proof("okno", "t", "c"), proof("start", "t", "c"));
+        assert_ne!(proof("okno", "t", "c"), proof("okno", "u", "c"));
+        assert_eq!(proof("okno", "t", "c").len(), 64);
+    }
+
+    /// Obcy program na porcie z pliku `instance`: nie zna tokenu, więc nie dostaje ścieżek.
+    #[test]
+    fn obcy_program_nie_dostaje_sciezek() {
+        let dir = std::env::temp_dir().join(format!("asone-instance-obcy-{}", std::process::id()));
+        let info = dir.join(INFO_FILE);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        write_info(&info, listener.local_addr().unwrap().port(), "sekret").unwrap();
+        let spy = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut reader = BufReader::new(&stream);
+            let _challenge = read_line(&mut reader);
+            (&stream).write_all(b"zgaduje\n").unwrap();
+            let mut rest = Vec::new();
+            let _ = reader.read_to_end(&mut rest);
+            rest
+        });
+        assert!(!forward_via(&info, &[PathBuf::from("/tajne/zdjecie.jpg")]));
+        let rest = spy.join().unwrap();
+        assert!(rest.is_empty(), "obcy dostał: {:?}", String::from_utf8_lossy(&rest));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

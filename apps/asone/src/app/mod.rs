@@ -423,13 +423,14 @@ impl AsOneApp {
     /// uruchomienia (np. „Otwórz” w Dolphinie) otwiera tutaj i wyciąga okno na wierzch.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     fn poll_instance(&mut self, ctx: &egui::Context) {
-        if let Some(error) = self.instance.sync(self.settings.single_instance, ctx) {
-            self.toast(t!("Jedno okno programu: {e}", e = error), true);
-        }
+        // Najpierw przyjęte już pliki – wyłączenie opcji poniżej zamyka nasłuch razem z kolejką.
         let mut any = false;
         while let Some(paths) = self.instance.try_recv() {
             any = true;
             self.open_paths(paths);
+        }
+        if let Some(error) = self.instance.sync(self.settings.single_instance, ctx) {
+            self.toast(t!("Jedno okno programu: {e}", e = error), true);
         }
         if any {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -855,7 +856,8 @@ impl AsOneApp {
                 }
             }
             MenuAction::Undo | MenuAction::Redo => {
-                if let Some(doc) = self.active_doc.and_then(|id| self.docs.get_mut(&id)) {
+                // Podczas pracy w tle (zapis, spłaszczanie…) historia jest zablokowana jak płótno.
+                if let Some(doc) = self.active_doc.and_then(|id| self.docs.get_mut(&id)).filter(|d| d.busy.is_none()) {
                     doc.step_history(action == MenuAction::Redo);
                 }
             }
@@ -1117,7 +1119,7 @@ impl AsOneApp {
             Some(2) => {
                 if let Some(UpdateState::Ready { path, .. }) = &self.update {
                     // Nowa wersja otwiera własne okno (to jeszcze nasłuchuje przy „Jedno okno programu”).
-                    match std::process::Command::new(path).env(crate::instance::NEW_WINDOW_ENV, "1").spawn() {
+                    match std::process::Command::new(path).env(crate::platform::NEW_WINDOW_ENV, "1").spawn() {
                         Ok(_) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
                         Err(e) => self.update = Some(UpdateState::Failed(format!("{}: {e}", path.display()))),
                     }
