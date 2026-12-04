@@ -2,8 +2,8 @@
 
 Lekki edytor (Rust + `wgpu` + `egui_dock`) do jednego zadania: szybko przygotować paczkę ~10 zdjęć
 produktu do publikacji w sieci. Kadr, marginesy, białe tło, kwadrat 1:1, usuwanie tła (lokalny
-model AI, gumka, prostokąt), nazwy przyjazne dla URL i eksport do Progressive JPEG bez metadanych
-z limitami pilnowanymi przy każdym zapisie.
+model AI, gumka, prostokąt), nazwy przyjazne dla URL i eksport do Progressive JPEG (albo PNG /
+WebP z przezroczystością) bez metadanych, z limitami pilnowanymi przy każdym zapisie.
 
 Interfejs po polsku albo po angielsku – według języka systemu (zmiana: Preferencje › Interfejs ›
 Język / Language); motyw jasny albo ciemny – jak w systemie. English: [README.en.md](README.en.md).
@@ -109,15 +109,29 @@ wraca do domyślnego, a jego nazwę zmienia się w Preferencjach › Eksport i l
 Eksport nigdy nie modyfikuje ani nie nadpisuje oryginałów; „Zmień tylko nazwę” zmienia wyłącznie
 ich nazwy i nie nadpisuje istniejących plików.
 
+Format eksportu wybiera się na górnym pasku (JPG / PNG / WebP) albo w Preferencjach › Eksport i limity.
+PNG i WebP (bezstratny) zachowują przezroczystość: po usunięciu tła i odznaczeniu „Białe tło”
+usunięte tło i marginesy są w pliku przezroczyste. Limity działają tak samo, tylko bez obniżania
+jakości – za duży plik jest zmniejszany.
+
+**Zapisz** (menu pod prawym przyciskiem na zdjęciu, desktop) – świadomy wyjątek od zasady wyżej:
+zapisuje kadr, marginesy, tło i warstwę do otwartego pliku na dysku, pod jego obecną nazwą i w jego
+formacie (JPG, PNG, WebP, TIFF, BMP; AVIF – tylko przez eksport). Przydaje się, gdy trzeba przerwać
+pracę w połowie. Poprzednia wersja pliku trafia do systemowego kosza, a zdjęcie wczytuje się z dysku
+od nowa.
+
 **Ustawienia › Preferencje**: *Interfejs* (język: jak w systemie, polski albo angielski; 17 motywów z „Jak w systemie” – jasny albo ciemny według ustawień systemu, w tym Sepia, kolor
 płótna, skala interfejsu − / +, zakładki zdjęć na górze lub na dole, na zakładce pełna nazwa albo
-tylko numer `#1`, pasek menu: płaski z linią, połysk albo bez efektu, systemowy pasek tytułu, „Ukryj”), *Eksport i limity* (maks. 3000 ×
+tylko numer `#1`, pasek menu: płaski z linią, połysk albo bez efektu, systemowy pasek tytułu, jedno
+okno programu – zdjęcia otwierane z menedżera plików, gdy AsOne już działa, trafiają do otwartego
+okna zamiast do nowego (domyślnie wyłączone), „Ukryj”), *Eksport i limity* (format plików; maks. 3000 ×
 3600 px i 3 MB, pilnowane przy każdym zapisie – najpierw spada jakość, potem wymiary; min. bok
 500 px – mniejsze zdjęcia są dopełniane białym tłem, nie da się ustawić mniej; ramka przy
 zmniejszaniu – gdy duże zdjęcie trzeba zmniejszyć do limitu, ramka / marginesy do 100 px zostają
 w pliku w pełnych pikselach, np. 5 px, a zmniejsza się samo zdjęcie; domyślnie włączona),
 *Usuwanie tła (AI)*. **Ustawienia › Ukryj** chowa: Edytuj w GIMP, Usuń z dysku, Inspekcja tła,
-Maska aktywna (ta i tak pokazuje się tylko dla PNG z przezroczystością albo po edycji maski).
+Maska aktywna (ta i tak pokazuje się tylko dla PNG z przezroczystością albo po edycji maski), wybór
+formatu na górnym pasku (wtedy zawsze obowiązuje format z Preferencji).
 
 **Prawy panel › Metadane**: skąd jest plik (adres pobrania zapisany przez przeglądarkę), prawa
 autorskie i licencja (w tym rozpoznanie banków zdjęć), oznaczenia AI (IPTC, C2PA, program, parametry

@@ -14,7 +14,8 @@
 //! zmniejsza się samo zdjęcie. Większe marginesy (np. z „Dopasuj do kwadratu”) skalują się jak dotąd.
 
 use crate::edits::{BOTTOM, LEFT, RIGHT, TOP};
-use crate::imageio::{fit_within, resize_rgb};
+use crate::format::{OutputFormat, encode_rgba};
+use crate::imageio::{fit_within, resize_rgb, resize_rgba_alpha};
 use crate::jpeg::encode_jpeg;
 
 pub const MIB: u64 = 1024 * 1024;
@@ -67,11 +68,11 @@ impl ExportLimits {
         ExportLimits { max_width: None, max_height: None, max_bytes: None, min_side: None, min_quality: 1, keep_frame: false };
 }
 
-/// Gotowy plik JPEG z opisem automatycznych korekt.
+/// Gotowy plik (JPEG, PNG, WebP…) z opisem automatycznych korekt.
 #[derive(Clone, Debug)]
 pub struct Finished {
     pub size: [u32; 2],
-    pub jpeg: Vec<u8>,
+    pub bytes: Vec<u8>,
     pub quality: u8,
     /// Co zostało dopasowane automatycznie (pusty = nic).
     pub notes: Vec<String>,
@@ -100,6 +101,21 @@ pub fn pad_rgb(size: [u32; 2], rgb: &[u8], new: [u32; 2], bg: [u8; 3]) -> Vec<u8
         let src = &rgb[y * w * 3..(y + 1) * w * 3];
         let start = ((oy + y) * nw + ox) * 3;
         out[start..start + w * 3].copy_from_slice(src);
+    }
+    out
+}
+
+/// Jak [`pad_rgb`], dla RGBA8: dopełnienie kolorem `bg` albo przezroczystością (`None`).
+pub fn pad_rgba(size: [u32; 2], rgba: &[u8], new: [u32; 2], bg: Option<[u8; 3]>) -> Vec<u8> {
+    let (w, h) = (size[0] as usize, size[1] as usize);
+    let (nw, nh) = (new[0] as usize, new[1] as usize);
+    let fill = bg.map_or([0; 4], |c| [c[0], c[1], c[2], 255]);
+    let mut out: Vec<u8> = std::iter::repeat_n(fill, nw * nh).flatten().collect();
+    let (ox, oy) = ((nw - w) / 2, (nh - h) / 2);
+    for y in 0..h {
+        let src = &rgba[y * w * 4..(y + 1) * w * 4];
+        let start = ((oy + y) * nw + ox) * 4;
+        out[start..start + w * 4].copy_from_slice(src);
     }
     out
 }
@@ -231,7 +247,7 @@ pub fn finish(
     let quality = quality.clamp(1, 100);
     let jpeg = encode_jpeg(&rgb, size, quality)?;
     let Some(max_bytes) = limits.max_bytes.filter(|&m| jpeg.len() as u64 > m) else {
-        return Ok(Finished { size, jpeg, quality, notes });
+        return Ok(Finished { size, bytes: jpeg, quality, notes });
     };
 
     // Najwyższa jakość w [min_quality, quality - 1], przy której plik się mieści.
@@ -250,7 +266,7 @@ pub fn finish(
     }
     if let Some((q, j)) = best {
         notes.push(format!("jakość {quality} → {q} (limit {})", mb(max_bytes)));
-        return Ok(Finished { size, jpeg: j, quality: q, notes });
+        return Ok(Finished { size, bytes: j, quality: q, notes });
     }
 
     // Nawet minimalna jakość to za dużo: zmniejszamy obraz krokami po 10 %.
@@ -285,14 +301,90 @@ pub fn finish(
                 mb(max_bytes),
                 if fits { "" } else { " – nadal za duży" }
             ));
-            Ok(Finished { size: s, jpeg: j, quality: min_q, notes })
+            Ok(Finished { size: s, bytes: j, quality: min_q, notes })
         }
         None => {
             let j = encode_jpeg(&rgb, size, min_q)?;
             notes.push(format!("jakość {quality} → {min_q}; nie udało się zejść poniżej {}", mb(max_bytes)));
-            Ok(Finished { size, jpeg: j, quality: min_q, notes })
+            Ok(Finished { size, bytes: j, quality: min_q, notes })
         }
     }
+}
+
+/// Ostatni etap dla formatów bezstratnych z przezroczystością (PNG, WebP…): te same limity co
+/// [`finish`] – dłuższy bok, maks. wymiary, min. bok (dopełnienie tłem `bg` albo przezroczystością),
+/// a limit rozmiaru pliku przez zmniejszanie obrazu o 10 % na krok (jakości tu nie ma). Ramka nie jest
+/// zachowywana w pełnych pikselach (marginesy skalują się razem ze zdjęciem).
+pub fn finish_rgba(
+    size: [u32; 2],
+    rgba: Vec<u8>,
+    max_long_side: Option<u32>,
+    format: OutputFormat,
+    bg: Option<[u8; 3]>,
+    limits: &ExportLimits,
+) -> Result<Finished, String> {
+    let mut notes = Vec::new();
+    let (mut size, mut rgba) = (size, rgba);
+    if let Some(max) = max_long_side {
+        (size, rgba) = resize_rgba_alpha(size, rgba, fit_within(size, max))?;
+    }
+    if let Some(target) = fit_box(size, limits.max_width, limits.max_height) {
+        notes.push(format!(
+            "zmniejszono {}×{} → {}×{} (limit {}×{})",
+            size[0],
+            size[1],
+            target[0],
+            target[1],
+            limits.max_width.map_or("∞".into(), |v| v.to_string()),
+            limits.max_height.map_or("∞".into(), |v| v.to_string()),
+        ));
+        (size, rgba) = resize_rgba_alpha(size, rgba, target)?;
+    }
+    if let Some(min) = limits.min_side.filter(|&m| size[0] < m || size[1] < m) {
+        let new = [size[0].max(min), size[1].max(min)];
+        notes.push(if bg.is_some() {
+            format!("dopełniono tłem {}×{} → {}×{} (min. {min} px)", size[0], size[1], new[0], new[1])
+        } else {
+            format!("dopełniono przezroczystością {}×{} → {}×{} (min. {min} px)", size[0], size[1], new[0], new[1])
+        });
+        rgba = pad_rgba(size, &rgba, new, bg);
+        size = new;
+    }
+
+    let bytes = encode_rgba(format, size, &rgba)?;
+    let Some(max_bytes) = limits.max_bytes.filter(|&m| bytes.len() as u64 > m) else {
+        return Ok(Finished { size, bytes, quality: 100, notes });
+    };
+    // Bezstratnie nie ma czego obniżać – zmniejszamy obraz krokami po 10 %.
+    let mut scale = 0.9f64;
+    let mut last = (size, bytes);
+    loop {
+        let target = [((size[0] as f64 * scale) as u32).max(1), ((size[1] as f64 * scale) as u32).max(1)];
+        if target[0] < 100 || target[1] < 100 {
+            break;
+        }
+        let (s, r) = resize_rgba_alpha(size, rgba.clone(), target)?;
+        let b = encode_rgba(format, s, &r)?;
+        let fits = b.len() as u64 <= max_bytes;
+        last = (s, b);
+        if fits {
+            break;
+        }
+        scale *= 0.9;
+    }
+    let (s, b) = last;
+    let fits = b.len() as u64 <= max_bytes;
+    notes.push(format!(
+        "{} bezstratnie: zmniejszono {}×{} → {}×{} (limit {}){}",
+        format.label(),
+        size[0],
+        size[1],
+        s[0],
+        s[1],
+        mb(max_bytes),
+        if fits { "" } else { " – nadal za duży" }
+    ));
+    Ok(Finished { size: s, bytes: b, quality: 100, notes })
 }
 
 #[cfg(test)]
@@ -392,7 +484,7 @@ mod tests {
         let off = ExportLimits { keep_frame: false, ..ExportLimits::default() };
         let a = finish_with_margins(size, rgb.clone(), [5; 4], Some(500), 95, [255; 3], &off).unwrap();
         let b = finish(size, rgb.clone(), Some(500), 95, [255; 3], &off).unwrap();
-        assert_eq!(a.jpeg, b.jpeg);
+        assert_eq!(a.bytes, b.bytes);
         let on = finish_with_margins(size, rgb, [5; 4], Some(500), 95, [255; 3], &ExportLimits::default()).unwrap();
         assert!(on.notes[0].contains("ramka zachowana"), "{:?}", on.notes);
     }
@@ -419,7 +511,7 @@ mod tests {
         let f = finish([300, 200], vec![10; 300 * 200 * 3], None, 95, [255; 3], &ExportLimits::default()).unwrap();
         assert_eq!(f.size, [500, 500]);
         assert!(f.notes.iter().any(|n| n.contains("min. 500 px")), "{:?}", f.notes);
-        let img = image::load_from_memory(&f.jpeg).unwrap().to_rgb8();
+        let img = image::load_from_memory(&f.bytes).unwrap().to_rgb8();
         assert!(img.get_pixel(5, 5).0.iter().all(|&c| c > 245), "róg biały");
         assert!(img.get_pixel(250, 250).0.iter().all(|&c| c < 30), "środek ze zdjęcia");
     }
@@ -440,7 +532,7 @@ mod tests {
         // Limit między jakością 95 a minimalną: wystarczy obniżyć jakość.
         let limits = ExportLimits { max_bytes: Some(full * 2 / 3), min_quality: 30, ..ExportLimits::NONE };
         let f = finish(size, noise(size), None, 95, [255; 3], &limits).unwrap();
-        assert!(f.jpeg.len() as u64 <= full * 2 / 3);
+        assert!(f.bytes.len() as u64 <= full * 2 / 3);
         assert!(f.quality < 95 && f.quality >= 30, "jakość {}", f.quality);
         assert_eq!(f.size, size);
         // Limit nie do osiągnięcia samą jakością: obraz musi się zmniejszyć.
@@ -448,6 +540,40 @@ mod tests {
         let f = finish(size, noise(size), None, 95, [255; 3], &limits).unwrap();
         assert!(f.size[0] < 256);
         assert_eq!(f.quality, 90);
-        assert!(f.jpeg.len() <= 4000 || f.notes[0].contains("nadal"));
+        assert!(f.bytes.len() <= 4000 || f.notes[0].contains("nadal"));
+    }
+
+    #[test]
+    fn png_z_limitami_i_przezroczystym_dopelnieniem() {
+        // 300×200 z przezroczystą połową → dopełnienie do 500×500 przezroczystością.
+        let mut rgba = vec![50u8; 300 * 200 * 4];
+        for p in rgba.as_chunks_mut::<4>().0.iter_mut().step_by(2) {
+            p[3] = 0;
+        }
+        let f = finish_rgba([300, 200], rgba.clone(), None, OutputFormat::Png, None, &ExportLimits::default()).unwrap();
+        assert_eq!(f.size, [500, 500]);
+        assert!(f.notes.iter().any(|n| n.contains("przezroczystością")), "{:?}", f.notes);
+        let img = image::load_from_memory(&f.bytes).unwrap().to_rgba8();
+        assert_eq!(img.get_pixel(2, 2)[3], 0, "dopełnienie przezroczyste");
+        // Z tłem – dopełnienie białe.
+        let f = finish_rgba([300, 200], rgba.clone(), None, OutputFormat::Png, Some([255; 3]), &ExportLimits::default()).unwrap();
+        let img = image::load_from_memory(&f.bytes).unwrap().to_rgba8();
+        assert_eq!(img.get_pixel(2, 2).0, [255, 255, 255, 255]);
+        // „Max dłuższy bok” i limit wymiarów.
+        let limits = ExportLimits { max_width: Some(100), ..ExportLimits::NONE };
+        let f = finish_rgba([300, 200], rgba, Some(240), OutputFormat::WebP, None, &limits).unwrap();
+        assert_eq!(f.size, [100, 66]);
+    }
+
+    #[test]
+    fn png_limit_rozmiaru_przez_zmniejszanie() {
+        let size = [256, 256];
+        let rgba: Vec<u8> = noise(size).as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], p[0]]).collect();
+        let full = encode_rgba(OutputFormat::Png, size, &rgba).unwrap().len() as u64;
+        let limits = ExportLimits { max_bytes: Some(full / 2), ..ExportLimits::NONE };
+        let f = finish_rgba(size, rgba, None, OutputFormat::Png, None, &limits).unwrap();
+        assert!(f.size[0] < 256);
+        assert!(f.bytes.len() as u64 <= full / 2, "{} > {}", f.bytes.len(), full / 2);
+        assert!(f.notes[0].contains("bezstratnie"), "{:?}", f.notes);
     }
 }

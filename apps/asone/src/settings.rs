@@ -64,6 +64,39 @@ impl TabTitle {
     }
 }
 
+/// Format plików z „Zapisz z zakładek”.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExportFormat {
+    /// JPEG (bez przezroczystości) – jak dotąd.
+    #[default]
+    Jpeg,
+    /// PNG – bezstratnie, z przezroczystością (usunięte tło bez „Białe tło”).
+    Png,
+    /// WebP bezstratny – z przezroczystością, zwykle mniejszy niż PNG.
+    WebP,
+}
+
+impl ExportFormat {
+    pub const ALL: [ExportFormat; 3] = [ExportFormat::Jpeg, ExportFormat::Png, ExportFormat::WebP];
+
+    pub fn to_core(self) -> asone_core::format::OutputFormat {
+        use asone_core::format::OutputFormat;
+        match self {
+            ExportFormat::Jpeg => OutputFormat::Jpeg,
+            ExportFormat::Png => OutputFormat::Png,
+            ExportFormat::WebP => OutputFormat::WebP,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ExportFormat::Jpeg => t!("JPG (bez przezroczystości)"),
+            ExportFormat::Png => t!("PNG (z przezroczystością)"),
+            ExportFormat::WebP => t!("WebP bezstratny (z przezroczystością)"),
+        }
+    }
+}
+
 /// Klucz API do pokazania: początek i koniec, np. `r8_A…x9Kq` (całości nie widać).
 pub fn masked_key(key: &str) -> String {
     let key = key.trim();
@@ -410,6 +443,9 @@ pub struct Settings {
     pub bar_style: BarStyle,
     /// AppImage: sprawdzanie nowej wersji przy starcie (GitHub).
     pub check_updates: bool,
+    /// Jedno okno programu: pliki otwierane z menedżera plików (np. Dolphin) trafiają do już
+    /// otwartego okna zamiast do nowego (desktop).
+    pub single_instance: bool,
     /// Ostatnio otwierane foldery (ekran startowy), najnowsze pierwsze.
     pub recent_folders: Vec<String>,
 
@@ -450,6 +486,8 @@ pub struct Settings {
     pub hide_delete_from_disk: bool,
     pub hide_inspection: bool,
     pub hide_mask_toggle: bool,
+    /// Wybór formatu (JPG / PNG / WebP) na górnym pasku – ukryty: zawsze format z Preferencji.
+    pub hide_export_format: bool,
 
     // --- AI (usuwanie tła) ---
     pub ai_model: AiModel,
@@ -465,6 +503,8 @@ pub struct Settings {
     pub fal_key: String,
 
     // --- Eksport (górny pasek) ---
+    /// Format zapisywanych plików (domyślnie JPEG – jak dotąd).
+    pub export_format: ExportFormat,
     pub quality: u8,
     pub limit_long_side: bool,
     pub max_long_side: u32,
@@ -518,6 +558,7 @@ impl Default for Settings {
             language: crate::i18n::Language::Auto,
             bar_style: BarStyle::Flat,
             check_updates: true,
+            single_instance: false,
             recent_folders: Vec::new(),
             replicate_enabled: true,
             replicate_key: String::new(),
@@ -537,12 +578,14 @@ impl Default for Settings {
             hide_delete_from_disk: false,
             hide_inspection: false,
             hide_mask_toggle: false,
+            hide_export_format: false,
             ai_model: AiModel::Rmbg14,
             ai_path_14: String::new(),
             ai_path_20: String::new(),
             ai_gpu: false,
             hf_token: String::new(),
             fal_key: String::new(),
+            export_format: ExportFormat::Jpeg,
             quality: 90,
             limit_long_side: false,
             max_long_side: 1200,
@@ -626,10 +669,12 @@ pub enum HideItem {
     DeleteFromDisk,
     Inspection,
     MaskToggle,
+    ExportFormat,
 }
 
 impl HideItem {
-    pub const ALL: [HideItem; 4] = [HideItem::Gimp, HideItem::DeleteFromDisk, HideItem::Inspection, HideItem::MaskToggle];
+    pub const ALL: [HideItem; 5] =
+        [HideItem::Gimp, HideItem::DeleteFromDisk, HideItem::Inspection, HideItem::MaskToggle, HideItem::ExportFormat];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -637,6 +682,7 @@ impl HideItem {
             HideItem::DeleteFromDisk => t!("Usuń z dysku"),
             HideItem::Inspection => t!("Inspekcja tła"),
             HideItem::MaskToggle => t!("Maska aktywna (usunięte tło, PNG)"),
+            HideItem::ExportFormat => t!("Wybór formatu (JPG / PNG / WebP) na górnym pasku"),
         }
     }
 }
@@ -660,6 +706,7 @@ impl Settings {
             HideItem::DeleteFromDisk => &mut self.hide_delete_from_disk,
             HideItem::Inspection => &mut self.hide_inspection,
             HideItem::MaskToggle => &mut self.hide_mask_toggle,
+            HideItem::ExportFormat => &mut self.hide_export_format,
         }
     }
 
@@ -669,6 +716,7 @@ impl Settings {
             HideItem::DeleteFromDisk => self.hide_delete_from_disk,
             HideItem::Inspection => self.hide_inspection,
             HideItem::MaskToggle => self.hide_mask_toggle,
+            HideItem::ExportFormat => self.hide_export_format,
         }
     }
 
@@ -864,6 +912,8 @@ impl Settings {
                 self.hide_delete_from_disk = d.hide_delete_from_disk;
                 self.hide_inspection = d.hide_inspection;
                 self.hide_mask_toggle = d.hide_mask_toggle;
+                self.hide_export_format = d.hide_export_format;
+                self.single_instance = d.single_instance;
             }
             PrefsSection::Ai => {
                 self.ai_model = d.ai_model;
@@ -898,6 +948,7 @@ impl Settings {
                 self.min_side = d.min_side;
                 self.keep_frame = d.keep_frame;
                 self.out_subfolder = d.out_subfolder;
+                self.export_format = d.export_format;
             }
             PrefsSection::Naming => {
                 self.auto_paste_on_hover = d.auto_paste_on_hover;
@@ -1000,6 +1051,21 @@ mod tests {
         assert!(!s.clear_name_after_export);
         assert!(!s.ai_gpu);
         assert_eq!(s.tab_title, TabTitle::Full);
+        assert!(!s.single_instance);
+        assert_eq!(s.export_format, ExportFormat::Jpeg);
+        assert!(!s.hide_export_format);
+    }
+
+    #[test]
+    fn format_eksportu_i_jedno_okno_z_resetem() {
+        let mut s = Settings { export_format: ExportFormat::Png, single_instance: true, ..Settings::default() };
+        let text = ron::to_string(&s).unwrap();
+        assert_eq!(settings_from_ron(&text), s);
+        assert_eq!(s.export_format.to_core().ext(), "png");
+        s.reset_section(PrefsSection::Export);
+        assert_eq!(s.export_format, ExportFormat::Jpeg);
+        s.reset_section(PrefsSection::Interface);
+        assert!(!s.single_instance);
     }
 
     #[test]

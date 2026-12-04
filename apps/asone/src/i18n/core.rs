@@ -6,6 +6,9 @@
 
 pub static EN_CORE: &[(&str, &str)] = &[
     // --- Eksport (finish.rs, batch.rs, jpeg.rs) ---
+    ("{} bezstratnie: zmniejszono {}×{} → {}×{} (limit {}){}", "{0} lossless: downscaled {1}×{2} → {3}×{4} (limit {5}){6}"),
+    ("dopełniono przezroczystością {}×{} → {}×{} (min. {} px)", "padded with transparency {0}×{1} → {2}×{3} (min. {4} px)"),
+    ("Zapis {}: {}", "Saving {0}: {1}"),
     ("zmniejszono {}×{} → {}×{}, ramka zachowana w pełnych pikselach", "downscaled {0}×{1} → {2}×{3}, frame kept in whole pixels"),
     ("zmniejszono {}×{} → {}×{} (limit {}×{})", "downscaled {0}×{1} → {2}×{3} (limit {4}×{5})"),
     ("dopełniono tłem {}×{} → {}×{} (min. {} px)", "padded with background {0}×{1} → {2}×{3} (min. {4} px)"),

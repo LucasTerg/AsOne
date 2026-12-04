@@ -134,15 +134,31 @@ impl AsOneApp {
                 let first = self.settings.start_number.max(1) as usize;
                 let preview = if self.settings.has_effective_name(&self.base_name) {
                     let naming = self.naming_options();
-                    format!("» {}", build_filename_with(&self.base_name, first, None, "jpg", &naming))
+                    let ext = self.settings.export_format.to_core().ext();
+                    format!("» {}", build_filename_with(&self.base_name, first, None, ext, &naming))
                 } else {
                     "» …".to_string()
                 };
                 ui.colored_label(pal.text_dim, preview);
                 ui.separator();
 
-                ui.label(t!("Jakość"));
-                ui.add(egui::Slider::new(&mut self.settings.quality, 1..=100).suffix(" %"));
+                if !self.settings.hide_export_format {
+                    let current = self.settings.export_format;
+                    egui::ComboBox::from_id_salt("export_format")
+                        .width(64.0)
+                        .selected_text(current.to_core().label())
+                        .show_ui(ui, |ui| {
+                            for f in crate::settings::ExportFormat::ALL {
+                                ui.selectable_value(&mut self.settings.export_format, f, f.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text(t!("Format zapisywanych plików. PNG i WebP zachowują przezroczystość (usunięte tło bez „Białe tło”)."));
+                }
+                let jpeg = !self.settings.export_format.to_core().has_alpha();
+                ui.add_enabled(jpeg, egui::Label::new(t!("Jakość")));
+                ui.add_enabled(jpeg, egui::Slider::new(&mut self.settings.quality, 1..=100).suffix(" %"))
+                    .on_disabled_hover_text(t!("PNG i WebP zapisują się bezstratnie – jakość dotyczy tylko JPG."));
                 ui.checkbox(&mut self.settings.limit_long_side, t!("Max dłuższy bok"));
                 ui.add_enabled(
                     self.settings.limit_long_side,
@@ -342,7 +358,7 @@ impl AsOneApp {
                     egui::Grid::new("report").num_columns(3).striped(true).show(ui, |ui| {
                         for e in &report.entries {
                             match e {
-                                ReportEntry::Saved { name, bytes, size, quality, notes } => {
+                                ReportEntry::Saved { name, bytes, size, quality, format, notes } => {
                                     ui.colored_label(pal.ok(), "✔");
                                     ui.vertical(|ui| {
                                         one_line(ui, RichText::new(name));
@@ -350,16 +366,13 @@ impl AsOneApp {
                                             one_line(ui, RichText::new(format!("↳ {}", crate::i18n::tr_core(n))).color(pal.warning));
                                         }
                                     });
-                                    one_line(
-                                        ui,
-                                        RichText::new(t!(
-                                            "{w}×{h} · {kb} KB · jakość {quality}",
-                                            w = size[0],
-                                            h = size[1],
-                                            kb = format!("{:.0}", *bytes as f64 / 1024.0),
-                                            quality = quality
-                                        )),
-                                    );
+                                    let kb = format!("{:.0}", *bytes as f64 / 1024.0);
+                                    let info = if format.has_alpha() {
+                                        t!("{w}×{h} · {kb} KB · {format} bezstratnie", w = size[0], h = size[1], kb = kb, format = format.label())
+                                    } else {
+                                        t!("{w}×{h} · {kb} KB · jakość {quality}", w = size[0], h = size[1], kb = kb, quality = quality)
+                                    };
+                                    one_line(ui, RichText::new(info));
                                 }
                                 ReportEntry::Failed { name, error } => {
                                     ui.colored_label(pal.danger, "✖");

@@ -154,6 +154,8 @@ fn busy_card(ui: &mut egui::Ui, area: Rect, label: &str, fraction: Option<f32>, 
 /// Polecenia z menu kontekstowego płótna (wykonuje je aplikacja).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CanvasAction {
+    /// „Zapisz”: obraz wynikowy w miejsce otwartego pliku (desktop).
+    SaveInPlace,
     PastePhone,
     PickPhone,
     FitPhone,
@@ -180,6 +182,16 @@ pub enum CanvasAction {
     Redo,
 }
 
+/// Pozycja „Zapisz” w menu zdjęcia.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveMenu {
+    /// Brak pliku na dysku (przeglądarka, Android, zdjęcie ze schowka).
+    Hidden,
+    /// Plik w formacie, w którym nie umiemy zapisać (np. AVIF).
+    Unsupported,
+    Ready,
+}
+
 /// Menu pod prawym przyciskiem na zdjęciu.
 #[allow(clippy::too_many_arguments)]
 fn canvas_menu(
@@ -192,10 +204,28 @@ fn canvas_menu(
     replicate: bool,
     can_undo: bool,
     can_redo: bool,
+    save: SaveMenu,
     actions: &mut Vec<CanvasAction>,
 ) {
     use crate::platform::{CAN_PASTE_IMAGE, CAN_PICK_OVERLAY};
     ui.set_min_width(240.0);
+    if save != SaveMenu::Hidden {
+        let enabled = save == SaveMenu::Ready;
+        let response = ui.add_enabled(enabled, egui::Button::new(t!("Zapisz (nadpisz plik na dysku)")));
+        let response = if enabled {
+            response.on_hover_text(t!(
+                "Zapisuje kadr, marginesy, tło i warstwę do otwartego pliku, w jego formacie. \
+                 Poprzednia wersja trafia do kosza; potem zdjęcie wczytuje się z dysku od nowa."
+            ))
+        } else {
+            response.on_disabled_hover_text(t!("W tym formacie (np. AVIF) nie zapiszę – użyj „Zapisz z zakładek”."))
+        };
+        if response.clicked() {
+            actions.push(CanvasAction::SaveInPlace);
+            ui.close();
+        }
+        ui.separator();
+    }
     let mut item = |ui: &mut egui::Ui, enabled: bool, label: &str, action: CanvasAction| {
         if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
             actions.push(action);
@@ -735,8 +765,14 @@ pub fn photo_ui(
         let flattened = doc.content.is_some();
         let (can_undo, can_redo) = (doc.history.can_undo(), doc.history.can_redo());
         let has_selection = doc.selection.is_some();
+        let save = match doc.source.path() {
+            Some(_) if !crate::platform::CAN_SAVE_IN_PLACE => SaveMenu::Hidden,
+            Some(path) if asone_core::format::OutputFormat::from_path(path).is_some() => SaveMenu::Ready,
+            Some(_) => SaveMenu::Unsupported,
+            None => SaveMenu::Hidden,
+        };
         response.context_menu(|ui| {
-            canvas_menu(ui, has_selection, lama, waifu2x, has_overlay, flattened, replicate, can_undo, can_redo, &mut out.actions)
+            canvas_menu(ui, has_selection, lama, waifu2x, has_overlay, flattened, replicate, can_undo, can_redo, save, &mut out.actions)
         });
     }
 

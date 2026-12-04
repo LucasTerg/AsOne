@@ -105,7 +105,8 @@ impl Layout {
 
 pub enum RenderMode {
     Preview { checker_px: f32, target_srgb: bool, inspection: bool },
-    Export,
+    /// `alpha`: plik z przezroczystością (PNG, WebP) – bez wybranego tła shader zwraca kanał alfa.
+    Export { alpha: bool },
 }
 
 /// Składa parametry shadera. `origin_px` – pozycja (0,0) obrazu w px bufora,
@@ -134,7 +135,9 @@ pub fn build_uniforms(
             inspection,
         ),
         // JPEG nie ma kanału alfa: bez wybranego tła spłaszczamy na biało.
-        RenderMode::Export => (false, 8.0, false, edits.bg_color.unwrap_or(WHITE), true, false),
+        RenderMode::Export { alpha } => {
+            (false, 8.0, false, edits.bg_color.unwrap_or(WHITE), !(alpha && edits.bg_color.is_none()), false)
+        }
     };
     let nearest = preview && zoom_px >= 2.0;
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
@@ -476,6 +479,16 @@ pub fn render_offscreen(
     render_offscreen_tiled(shared, src, edits, EXPORT_TILE.min(shared.max_texture_dim))
 }
 
+/// Jak [`render_offscreen`], ale RGBA8: bez wybranego tła marginesy i usunięte tło są przezroczyste
+/// (eksport PNG / WebP); z tłem – obraz nieprzezroczysty.
+pub fn render_offscreen_rgba(
+    shared: &GpuShared,
+    src: &OffscreenSource,
+    edits: &EditParams,
+) -> Result<([u32; 2], Vec<u8>), String> {
+    render_tiles(shared, src, edits, EXPORT_TILE.min(shared.max_texture_dim), true)
+}
+
 /// Jak [`render_offscreen`], z jawnym bokiem kafelka (testy składania kafelków).
 pub fn render_offscreen_tiled(
     shared: &GpuShared,
@@ -483,6 +496,18 @@ pub fn render_offscreen_tiled(
     edits: &EditParams,
     tile: u32,
 ) -> Result<([u32; 2], Vec<u8>), String> {
+    render_tiles(shared, src, edits, tile, false)
+}
+
+/// Renderowanie kafelkami; `alpha` – wynik RGBA8 z przezroczystością, inaczej RGB8.
+fn render_tiles(
+    shared: &GpuShared,
+    src: &OffscreenSource,
+    edits: &EditParams,
+    tile: u32,
+    alpha: bool,
+) -> Result<([u32; 2], Vec<u8>), String> {
+    let channels = if alpha { 4 } else { 3 };
     let device = &shared.device;
     let queue = &shared.queue;
     let layout = Layout::new(edits, src.size, false);
@@ -512,7 +537,7 @@ pub fn render_offscreen_tiled(
     let uniform_buffer = shared.uniform_buffer("export uniforms");
     let bind_group = shared.bind_group(&uniform_buffer, &src.source_view, &src.mask_view);
 
-    let mut rgb = vec![0u8; w as usize * h as usize * 3];
+    let mut rgb = vec![0u8; w as usize * h as usize * channels];
     for ty in (0..h).step_by(tile as usize) {
         for tx in (0..w).step_by(tile as usize) {
             let (cw, ch) = ((w - tx).min(tile), (h - ty).min(tile));
@@ -523,7 +548,7 @@ pub fn render_offscreen_tiled(
                 src.mip_count,
                 [-(tx as f32), -(ty as f32)],
                 1.0,
-                RenderMode::Export,
+                RenderMode::Export { alpha },
             );
             queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
@@ -587,10 +612,14 @@ pub fn render_offscreen_tiled(
                 let data = slice.get_mapped_range().map_err(|e| format!("GPU: mapowanie bufora: {e}"))?;
                 for y in 0..ch as usize {
                     let src_row = &data[y * row as usize..][..cw as usize * 4];
-                    let dst_start = ((ty as usize + y) * w as usize + tx as usize) * 3;
-                    let dst_row = &mut rgb[dst_start..dst_start + cw as usize * 3];
-                    for (d, s) in dst_row.as_chunks_mut::<3>().0.iter_mut().zip(src_row.as_chunks::<4>().0) {
-                        d.copy_from_slice(&s[..3]);
+                    let dst_start = ((ty as usize + y) * w as usize + tx as usize) * channels;
+                    let dst_row = &mut rgb[dst_start..dst_start + cw as usize * channels];
+                    if alpha {
+                        dst_row.copy_from_slice(src_row);
+                    } else {
+                        for (d, s) in dst_row.as_chunks_mut::<3>().0.iter_mut().zip(src_row.as_chunks::<4>().0) {
+                            d.copy_from_slice(&s[..3]);
+                        }
                     }
                 }
             }
@@ -672,9 +701,9 @@ mod tests {
         assert_eq!(size_of::<Uniforms>(), 8 * 16);
         let e = EditParams::default();
         let l = Layout::new(&e, [1000, 1000], false);
-        let u = build_uniforms(&e, &l, [1000, 1000], 10, [0.0; 2], 0.25, RenderMode::Export);
+        let u = build_uniforms(&e, &l, [1000, 1000], 10, [0.0; 2], 0.25, RenderMode::Export { alpha: false });
         assert!((u.view[3] - 2.0).abs() < 1e-6);
-        let u = build_uniforms(&e, &l, [1000, 1000], 10, [0.0; 2], 4.0, RenderMode::Export);
+        let u = build_uniforms(&e, &l, [1000, 1000], 10, [0.0; 2], 4.0, RenderMode::Export { alpha: false });
         assert_eq!(u.view[3], 0.0);
         // Eksport zawsze ma tło (JPEG bez alfy).
         assert_eq!(u.flags[0], 1.0);

@@ -8,9 +8,14 @@ use image::RgbaImage;
 use crate::edits::{EditParams, LEFT, TOP, WHITE};
 use crate::imageio::{lanczos3, resize_rgba};
 
-/// Nakłada warstwę (z przezroczystością) na obraz wynikowy RGB8: `rect` = `[x, y, szer., wys.]`
-/// w pikselach obrazu; części poza obrazem są obcinane.
-pub fn draw_overlay(size: [u32; 2], rgb: &mut [u8], overlay: &RgbaImage, rect: [f32; 4]) -> Result<(), String> {
+/// Piksele warstwy przeskalowanej do `rect` (`[x, y, szer., wys.]` w pikselach obrazu), obcięte do
+/// obrazu: `f(indeks piksela obrazu, piksel warstwy)`, tylko dla pikseli z alfą > 0.
+fn for_each_overlay_px(
+    size: [u32; 2],
+    overlay: &RgbaImage,
+    rect: [f32; 4],
+    mut f: impl FnMut(usize, [u8; 4]),
+) -> Result<(), String> {
     let (w, h) = (rect[2].round() as i64, rect[3].round() as i64);
     if w < 1 || h < 1 {
         return Ok(());
@@ -25,18 +30,43 @@ pub fn draw_overlay(size: [u32; 2], rgb: &mut [u8], overlay: &RgbaImage, rect: [
     let scaled = resize_rgba(overlay, [w as u32, h as u32], lanczos3())?;
     for y in vy0..vy1 {
         for x in vx0..vx1 {
-            let p = scaled.get_pixel((x - x0) as u32, (y - y0) as u32);
-            let a = p[3] as u32;
-            if a == 0 {
-                continue;
-            }
-            let i = ((y * cw + x) * 3) as usize;
-            for c in 0..3 {
-                rgb[i + c] = ((p[c] as u32 * a + rgb[i + c] as u32 * (255 - a) + 127) / 255) as u8;
+            let p = scaled.get_pixel((x - x0) as u32, (y - y0) as u32).0;
+            if p[3] != 0 {
+                f((y * cw + x) as usize, p);
             }
         }
     }
     Ok(())
+}
+
+/// Nakłada warstwę (z przezroczystością) na obraz wynikowy RGB8: `rect` = `[x, y, szer., wys.]`
+/// w pikselach obrazu; części poza obrazem są obcinane.
+pub fn draw_overlay(size: [u32; 2], rgb: &mut [u8], overlay: &RgbaImage, rect: [f32; 4]) -> Result<(), String> {
+    for_each_overlay_px(size, overlay, rect, |i, p| {
+        let a = p[3] as u32;
+        let d = &mut rgb[i * 3..i * 3 + 3];
+        for c in 0..3 {
+            d[c] = ((p[c] as u32 * a + d[c] as u32 * (255 - a) + 127) / 255) as u8;
+        }
+    })
+}
+
+/// Jak [`draw_overlay`], na obrazie RGBA8 z przezroczystością (alfa niepremultiplikowana,
+/// operator „over”: warstwa przykrywa to, co pod nią, także przezroczyste tło).
+pub fn draw_overlay_rgba(size: [u32; 2], rgba: &mut [u8], overlay: &RgbaImage, rect: [f32; 4]) -> Result<(), String> {
+    for_each_overlay_px(size, overlay, rect, |i, p| {
+        let d = &mut rgba[i * 4..i * 4 + 4];
+        let (ao, ad) = (p[3] as u32, d[3] as u32);
+        // Alfa wyniku ×255: ao·255 + ad·(255 − ao).
+        let out = ao * 255 + ad * (255 - ao);
+        if out == 0 {
+            return;
+        }
+        for c in 0..3 {
+            d[c] = ((p[c] as u32 * ao * 255 + d[c] as u32 * ad * (255 - ao) + out / 2) / out) as u8;
+        }
+        d[3] = ((out + 127) / 255) as u8;
+    })
 }
 
 /// Zwraca rozmiar i piksele RGB8 obrazu wynikowego. `mask` (1 bajt/piksel źródła) jest
@@ -74,6 +104,38 @@ pub fn compose_rgb(src: &RgbaImage, mask: Option<&[u8]>, edits: &EditParams) -> 
         }
     }
     ([w, h], out)
+}
+
+/// Jak [`compose_rgb`], ale RGBA8: z wybranym tłem obraz jest nieprzezroczysty (tło pod maską
+/// i w marginesach), bez tła – marginesy i usunięte tło są przezroczyste (PNG, WebP).
+pub fn compose_rgba(src: &RgbaImage, mask: Option<&[u8]>, edits: &EditParams) -> ([u32; 2], Vec<u8>) {
+    if edits.bg_color.is_some() {
+        let (size, rgb) = compose_rgb(src, mask, edits);
+        return (size, rgb_to_rgba(&rgb));
+    }
+    let s = [src.width(), src.height()];
+    let crop = edits.crop_px(s);
+    let [w, h] = edits.output_size(s);
+    let mask = mask.filter(|m| edits.use_bg_removal && m.len() == s[0] as usize * s[1] as usize);
+    let mut out = vec![0u8; w as usize * h as usize * 4];
+    let (ml, mt) = (edits.margins[LEFT] as usize, edits.margins[TOP] as usize);
+    let raw = src.as_raw();
+    for y in 0..crop.height() as usize {
+        let sy = crop.y0 as usize + y;
+        let dst_row = ((mt + y) * w as usize + ml) * 4;
+        for x in 0..crop.width() as usize {
+            let si = sy * s[0] as usize + crop.x0 as usize + x;
+            let d = &mut out[dst_row + x * 4..dst_row + x * 4 + 4];
+            d[..3].copy_from_slice(&raw[si * 4..si * 4 + 3]);
+            d[3] = mask.map_or(255, |m| m[si]);
+        }
+    }
+    ([w, h], out)
+}
+
+/// RGB8 → RGBA8 (nieprzezroczysty).
+pub fn rgb_to_rgba(rgb: &[u8]) -> Vec<u8> {
+    rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect()
 }
 
 #[cfg(test)]
@@ -137,5 +199,36 @@ mod tests {
         let e = EditParams { use_bg_removal: true, ..Default::default() };
         let (_, rgb) = compose_rgb(&src, Some(&[128]), &e);
         assert_eq!(rgb, vec![127, 127, 127]);
+    }
+
+    #[test]
+    fn rgba_bez_tla_przezroczyste_marginesy_i_maska() {
+        let src = RgbaImage::from_pixel(2, 1, image::Rgba([10, 20, 30, 255]));
+        let mut e = EditParams { bg_color: None, use_bg_removal: true, ..Default::default() };
+        e.margins[LEFT] = 1;
+        let (size, rgba) = compose_rgba(&src, Some(&[255, 64]), &e);
+        assert_eq!(size, [3, 1]);
+        assert_eq!(&rgba[0..4], &[0, 0, 0, 0]); // margines
+        assert_eq!(&rgba[4..8], &[10, 20, 30, 255]);
+        assert_eq!(&rgba[8..12], &[10, 20, 30, 64]); // częściowo usunięte tło
+        // Z tłem – jak compose_rgb, w pełni nieprzezroczyste.
+        e.bg_color = Some(WHITE);
+        let (_, rgba) = compose_rgba(&src, Some(&[255, 64]), &e);
+        assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        assert_eq!(&rgba[0..3], &[255, 255, 255]);
+    }
+
+    #[test]
+    fn warstwa_na_przezroczystym_tle() {
+        let size = [2, 1];
+        let mut rgba = vec![0u8; 2 * 4];
+        rgba[4..8].copy_from_slice(&[0, 0, 255, 255]);
+        let ov = RgbaImage::from_pixel(2, 1, image::Rgba([255, 0, 0, 128]));
+        draw_overlay_rgba(size, &mut rgba, &ov, [0.0, 0.0, 2.0, 1.0]).unwrap();
+        // Na przezroczystym: kolor warstwy, jej alfa.
+        assert_eq!(&rgba[0..4], &[255, 0, 0, 128]);
+        // Na nieprzezroczystym niebieskim: mieszanka, pełna alfa.
+        assert_eq!(rgba[7], 255);
+        assert!(rgba[4] > 120 && rgba[4] < 135 && rgba[6] > 120 && rgba[6] < 135, "{:?}", &rgba[4..8]);
     }
 }

@@ -279,6 +279,15 @@ fn interface_page(ui: &mut Ui, s: &mut Settings) {
         row(ui, "", |ui| {
             ui.checkbox(&mut s.animations, t!("Animacje (menu, przewijanie)"));
         });
+        if crate::platform::CAN_SINGLE_INSTANCE {
+            row(ui, "", |ui| {
+                ui.checkbox(&mut s.single_instance, t!("Jedno okno programu"))
+                    .on_hover_text(t!(
+                        "Zdjęcia otwierane z menedżera plików (np. „Otwórz za pomocą” w Dolphinie), gdy AsOne już działa, \
+                         trafiają do otwartego okna zamiast do nowego. Wyłączone – każde otwarcie to osobne okno."
+                    ));
+            });
+        }
         row(ui, t!("Pasek menu"), |ui| {
             ui.vertical(|ui| {
                 for style in BarStyle::ALL {
@@ -358,6 +367,18 @@ fn export_page(ui: &mut Ui, s: &mut Settings) {
                 ui.colored_label(
                     pal.text_dim,
                     t!("np. ramka 5 px na zdjęciu 4000×5000 → plik 2880×3600 z ramką 5 px (ramki do {max} px)", max = asone_core::finish::FRAME_MAX),
+                );
+            });
+        });
+        row(ui, t!("Format plików"), |ui| {
+            ui.vertical(|ui| {
+                for f in crate::settings::ExportFormat::ALL {
+                    ui.radio_value(&mut s.export_format, f, f.label());
+                }
+                ui.colored_label(
+                    pal.text_dim,
+                    t!("PNG i WebP zapisują bezstratnie: bez „Białe tło” usunięte tło i marginesy są przezroczyste. \
+                        Wybór jest też na górnym pasku – można go ukryć w Interfejs › Ukryj."),
                 );
             });
         });

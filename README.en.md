@@ -57,6 +57,13 @@ pasted product name (`Mug-ASONE-Classic-1.jpg`, `-2.jpg`, …).
 - **Phone overlay** – adds a 500 px white strip and pastes a phone photo you can move and scale.
 - **Metadata panel** – where the file came from, copyright and license, AI markers, GPS; export
   strips all metadata.
+- **PNG / WebP export with transparency** – pick the format on the top bar or in Preferences; with
+  the background removed and “White background” off, the removed background and margins stay
+  transparent.
+- **Save** (photo context menu, desktop) – writes the crop, margins, background and layer into the
+  open file itself, in its own format; the previous version goes to the system trash.
+- **Single program window** (Preferences › Interface, off by default) – photos opened from the file
+  manager while AsOne is running go to the open window instead of a new one.
 - **Rename only**, ZIP and PDF export, recently opened folders on the start screen.
 - **CLI and MCP server** (`asone-cli`) for automation – see the Polish README for options.
 

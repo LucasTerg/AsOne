@@ -9,6 +9,7 @@
 //! * [`compose`] – kompozycja wyniku na CPU (ta sama semantyka co shader GPU),
 //! * [`jpeg`] – Progressive JPEG bez metadanych (MozJPEG albo `jpeg-encoder`),
 //! * [`finish`] – limity „na sztywno” (3000×3600, 3 MB) i kompresja do rozmiaru,
+//! * [`format`] – formaty wynikowe: JPEG oraz bezstratne z przezroczystością (PNG, WebP…),
 //! * [`autocrop`] – kadr do obiektu na jasnym tle,
 //! * [`archive`] – ZIP i PDF,
 //! * [`batch`] – eksport wsadowy z ochroną oryginałów.
@@ -19,6 +20,7 @@ pub mod batch;
 pub mod compose;
 pub mod edits;
 pub mod finish;
+pub mod format;
 pub mod imageio;
 pub mod jpeg;
 pub mod metadata;

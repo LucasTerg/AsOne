@@ -454,6 +454,84 @@ impl AsOneApp {
         }
     }
 
+    /// „Zapisz”: obraz wynikowy w miejsce otwartego pliku (desktop); po zapisie zdjęcie wczytuje się
+    /// z dysku od nowa, bez kadru i marginesów (są już w pliku).
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub(super) fn save_in_place(&mut self, id: DocId) {
+        let Some(gpu) = self.gpu.clone() else { return };
+        let ctx = self.loader.ctx().clone();
+        let quality = self.settings.quality.max(95);
+        let Some(doc) = self.docs.get_mut(&id) else { return };
+        let Some(path) = doc.source.path().map(|p| p.to_path_buf()) else { return };
+        if !doc.is_ready() || doc.busy.is_some() || self.saving.iter().any(|s| s.id == id) {
+            return;
+        }
+        if doc.downscaled_from.is_some() {
+            self.toast(t!("Zdjęcie jest większe niż limit karty graficznej – zapis zmniejszyłby plik, więc go pomijam"), true);
+            return;
+        }
+        let Some(g) = doc.gpu.as_ref() else { return };
+        let item = ExportItem {
+            file_name: doc.file_name.clone(),
+            edits: doc.edits.clone(),
+            overlay: doc.overlay_image.clone().filter(|_| doc.edits.overlay.is_some()),
+            gpu: crate::renderer::OffscreenSource {
+                source_view: g.source_view.clone(),
+                mask_view: g.mask_view.clone(),
+                size: g.size,
+                mip_count: g.mip_count,
+            },
+        };
+        doc.busy = Some(crate::document::Busy::new(t!("Zapisywanie…")));
+        let rx = crate::export::save_in_place(gpu, item, path, quality, ctx);
+        self.saving.push(super::SaveJob { id, rx });
+    }
+
+    /// Wyniki „Zapisz”: komunikat i ponowne wczytanie zapisanego pliku.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub(super) fn poll_saving(&mut self) {
+        let mut done = Vec::new();
+        self.saving.retain(|job| match job.rx.try_recv() {
+            Ok(result) => {
+                done.push((job.id, result));
+                false
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => true,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                done.push((job.id, Err(t!("Zapis przerwany").to_string())));
+                false
+            }
+        });
+        for (id, result) in done {
+            let Some(doc) = self.docs.get_mut(&id) else { continue };
+            doc.busy = None;
+            let name = doc.file_name.clone();
+            match result {
+                Ok(saved) => {
+                    // Kadr, marginesy, tło i warstwa są już w pliku – zaczynamy od czystych ustawień.
+                    doc.edits = asone_core::edits::EditParams { bg_color: doc.edits.bg_color, ..Default::default() };
+                    doc.overlay_image = None;
+                    doc.overlay_texture = None;
+                    doc.content = None;
+                    doc.selection = None;
+                    doc.margins_linked = false;
+                    doc.mask_touched = false;
+                    doc.camera.needs_fit = true;
+                    doc.reset_history();
+                    self.reload(&[id]);
+                    let kb = format!("{:.0}", saved.bytes as f64 / 1024.0);
+                    let text = if saved.trashed {
+                        t!("Zapisano {name} ({kb} KB) – poprzednia wersja jest w koszu", name = name, kb = kb)
+                    } else {
+                        t!("Zapisano {name} ({kb} KB) – poprzedniej wersji nie udało się przenieść do kosza", name = name, kb = kb)
+                    };
+                    self.toast(text, !saved.trashed);
+                }
+                Err(e) => self.toast(t!("Nie zapisano {name}: {e}", name = name, e = crate::i18n::tr_core(&e)), true),
+            }
+        }
+    }
+
     pub(super) fn start_export(&mut self, ctx: &egui::Context, open: &[DocId]) {
         if self.export_blocker(open).is_some() {
             return;
@@ -462,6 +540,7 @@ impl AsOneApp {
         let start = self.settings.start_number.max(1) as usize;
         let naming = self.naming_options();
         let archive_stem = build_archive_stem(&self.base_name, "zdjecia", &naming);
+        let format = self.settings.export_format.to_core();
         let items: Vec<ExportItem> = open
             .iter()
             .enumerate()
@@ -471,7 +550,7 @@ impl AsOneApp {
                 #[cfg(target_arch = "wasm32")]
                 let _ = g;
                 Some(ExportItem {
-                    file_name: build_filename_with(&self.base_name, start + i, doc.version, "jpg", &naming),
+                    file_name: build_filename_with(&self.base_name, start + i, doc.version, format.ext(), &naming),
                     edits: doc.edits.clone(),
                     overlay: doc.overlay_image.clone().filter(|_| doc.edits.overlay.is_some()),
                     #[cfg(not(target_arch = "wasm32"))]
@@ -492,6 +571,7 @@ impl AsOneApp {
             .collect();
         let out_dir = self.default_out_dir(open);
         let settings = ExportSettings {
+            format,
             quality: self.settings.quality,
             max_long_side: self.settings.limit_long_side.then_some(self.settings.max_long_side),
             out_dir: out_dir.clone().unwrap_or_default(),

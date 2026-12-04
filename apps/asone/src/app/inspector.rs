@@ -114,6 +114,7 @@ impl AsOneApp {
         let ai_model = self.settings.ai_model;
         let ai_path = self.settings.ai_model_path();
         let hide_mask = self.settings.hide_mask_toggle;
+        let export_alpha = self.settings.export_format.to_core().has_alpha();
         let replicate = self.settings.replicate_active();
         let lama = self.settings.lama_active();
         let lama_ready = lama && self.settings.lama_model_path().is_file();
@@ -229,7 +230,12 @@ impl AsOneApp {
                 ui.checkbox(&mut doc.edits.use_bg_removal, t!("Maska aktywna (usunięte tło)"));
             }
             if !white {
-                ui.colored_label(pal.text_dim, t!("JPEG nie ma przezroczystości – w pliku tło będzie białe."));
+                let note = if export_alpha {
+                    t!("Bez tła – plik PNG / WebP zachowa przezroczystość.")
+                } else {
+                    t!("JPEG nie ma przezroczystości – w pliku tło będzie białe.")
+                };
+                ui.colored_label(pal.text_dim, note);
             }
             if show_mask || !hide_inspection {
                 ui.horizontal(|ui| {
@@ -795,6 +801,10 @@ impl AsOneApp {
                     self.ai_prompt = prompt.to_string();
                     self.start_ai_edit(id, prompt.to_string());
                 }
+            }
+            CanvasAction::SaveInPlace => {
+                #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                self.save_in_place(id);
             }
             CanvasAction::Flatten => self.flatten(id),
             CanvasAction::RestoreOriginal => self.reload(&[id]),

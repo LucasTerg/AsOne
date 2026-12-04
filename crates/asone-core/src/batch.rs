@@ -88,7 +88,7 @@ pub fn process_image(img: &RgbaImage, opts: &BatchOptions) -> Result<ProcessedIm
     let (size, rgb) = compose_rgb(img, mask.as_deref(), &edits);
     let f = finish_with_margins(size, rgb, edits.margins, opts.max_long_side, opts.quality, bg_rgb8(&edits), &opts.limits)?;
     notes.extend(f.notes);
-    Ok(ProcessedImage { source_size, size: f.size, jpeg: f.jpeg, quality: f.quality, notes })
+    Ok(ProcessedImage { source_size, size: f.size, jpeg: f.bytes, quality: f.quality, notes })
 }
 
 /// Nazwy plików wynikowych dla `count` zdjęć (numeracja od 1).

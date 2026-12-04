@@ -30,8 +30,15 @@ use crate::theme;
 use crate::titlebar::{self, MenuAction};
 
 pub(crate) enum ReportEntry {
-    Saved { name: String, bytes: u64, size: [u32; 2], quality: u8, notes: Vec<String> },
+    Saved { name: String, bytes: u64, size: [u32; 2], quality: u8, format: asone_core::format::OutputFormat, notes: Vec<String> },
     Failed { name: String, error: String },
+}
+
+/// „Zapisz” w toku: zdjęcie i wynik z wątku zapisu.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) struct SaveJob {
+    id: DocId,
+    rx: Receiver<Result<crate::export::SavedInPlace, String>>,
 }
 
 pub(crate) struct ExportJob {
@@ -186,6 +193,12 @@ pub struct AsOneApp {
     pending_save: Vec<PathBuf>,
     pending_pdf: Vec<DocId>,
     export: Option<ExportJob>,
+    /// „Zapisz” (nadpisanie otwartych plików) w toku.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    saving: Vec<SaveJob>,
+    /// Jedno okno programu: nasłuch na pliki z kolejnych uruchomień (gdy włączone w Preferencjach).
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    instance: crate::instance::InstanceState,
     report: Option<ExportReport>,
     ai_download: Option<AiDownload>,
     dialogs: Dialogs,
@@ -352,6 +365,10 @@ impl AsOneApp {
             pending_pdf: Vec::new(),
             gpu,
             export: None,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            saving: Vec::new(),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            instance: crate::instance::InstanceState::default(),
             report: None,
             ai_download: None,
             dialogs: Dialogs::default(),
@@ -385,6 +402,12 @@ impl AsOneApp {
 
     /// Pliki z wiersza poleceń / „Otwórz za pomocą”: trafiają na listę i od razu do zakładek.
     pub fn with_files(mut self, paths: Vec<PathBuf>) -> Self {
+        self.open_paths(paths);
+        self
+    }
+
+    /// Pliki i foldery na listę, a zdjęcia od razu do zakładek.
+    fn open_paths(&mut self, paths: Vec<PathBuf>) {
         let files = asone_core::imageio::expand_paths(paths);
         if !files.is_empty() {
             let first_new = self.order.len();
@@ -394,7 +417,25 @@ impl AsOneApp {
                 self.open_doc(id);
             }
         }
-        self
+    }
+
+    /// Jedno okno programu: włącza / wyłącza nasłuch według Preferencji, a pliki z kolejnego
+    /// uruchomienia (np. „Otwórz” w Dolphinie) otwiera tutaj i wyciąga okno na wierzch.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    fn poll_instance(&mut self, ctx: &egui::Context) {
+        if let Some(error) = self.instance.sync(self.settings.single_instance, ctx) {
+            self.toast(t!("Jedno okno programu: {e}", e = error), true);
+        }
+        let mut any = false;
+        while let Some(paths) = self.instance.try_recv() {
+            any = true;
+            self.open_paths(paths);
+        }
+        if any {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
     }
 
     /// Android: zdarzenia z powłoki Kotlin (zdjęcia, schowek, tekst) i kolor ikon paska stanu.
@@ -529,6 +570,11 @@ impl AsOneApp {
     // --- Wyniki pracy w tle ----------------------------------------------------------------
 
     fn poll_background(&mut self, ctx: &egui::Context) {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        {
+            self.poll_saving();
+            self.poll_instance(ctx);
+        }
         for msg in self.loader.rx.try_iter().collect::<Vec<_>>() {
             match msg {
                 LoadResult::FolderPreview { dir, exists, count, image } => {
@@ -743,8 +789,8 @@ impl AsOneApp {
             let mut finished = None;
             for msg in job.rx.try_iter() {
                 match msg {
-                    ExportMsg::Saved { file_name, bytes, size, quality, notes } => {
-                        job.entries.push(ReportEntry::Saved { name: file_name, bytes, size, quality, notes })
+                    ExportMsg::Saved { file_name, bytes, size, quality, format, notes } => {
+                        job.entries.push(ReportEntry::Saved { name: file_name, bytes, size, quality, format, notes })
                     }
                     ExportMsg::Failed { file_name, error } => job.entries.push(ReportEntry::Failed { name: file_name, error }),
                     ExportMsg::Finished { elapsed } => finished = Some(elapsed),
@@ -1070,7 +1116,8 @@ impl AsOneApp {
             Some(1) => self.update = None,
             Some(2) => {
                 if let Some(UpdateState::Ready { path, .. }) = &self.update {
-                    match std::process::Command::new(path).spawn() {
+                    // Nowa wersja otwiera własne okno (to jeszcze nasłuchuje przy „Jedno okno programu”).
+                    match std::process::Command::new(path).env(crate::instance::NEW_WINDOW_ENV, "1").spawn() {
                         Ok(_) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
                         Err(e) => self.update = Some(UpdateState::Failed(format!("{}: {e}", path.display()))),
                     }

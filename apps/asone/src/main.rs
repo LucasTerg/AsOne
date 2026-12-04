@@ -6,7 +6,11 @@
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     restore_library_path();
-    let files = std::env::args_os().skip(1).map(std::path::PathBuf::from).collect();
+    let files: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(std::path::PathBuf::from).collect();
+    // Jedno okno programu: gdy działające okno przejęło pliki, nowe nie jest potrzebne.
+    if asone_app::instance::forward(&files) {
+        return Ok(());
+    }
     asone_app::run_native(asone_app::native_options(), files)
 }
 

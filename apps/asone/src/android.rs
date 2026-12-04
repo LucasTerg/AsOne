@@ -171,7 +171,7 @@ pub fn set_light_system_bars(light: bool) {
     with_activity(|env, a| env.call_method(a, "setLightSystemBars", "(Z)V", &[JValue::Bool(u8::from(light))]).map(drop));
 }
 
-/// Zapis JPG do Galerii (Pictures/AsOne); zwraca miejsce zapisu.
+/// Zapis zdjęcia (JPG, PNG, WebP – typ po rozszerzeniu nazwy) do Galerii (Pictures/AsOne); zwraca miejsce zapisu.
 pub fn save_image(name: &str, bytes: &[u8]) -> Result<String, String> {
     with_activity(|env, a| {
         let n = env.new_string(name)?;

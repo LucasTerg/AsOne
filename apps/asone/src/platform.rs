@@ -209,6 +209,10 @@ pub const CAN_PASTE: bool = true;
 pub const CAN_HOVER_PASTE: bool = !cfg!(target_os = "android");
 /// „Wklej smartfon” ze schowka (obraz albo skopiowany plik) – desktop.
 pub const CAN_PASTE_IMAGE: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
+/// „Zapisz” (nadpisanie otwartego pliku, poprzednia wersja do kosza) – desktop.
+pub const CAN_SAVE_IN_PLACE: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
+/// Jedno okno programu (pliki z menedżera plików do już otwartego okna) – desktop.
+pub const CAN_SINGLE_INSTANCE: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
 /// „Wklej smartfon z pliku…” – desktop i przeglądarka.
 pub const CAN_PICK_OVERLAY: bool = !cfg!(target_os = "android");
 

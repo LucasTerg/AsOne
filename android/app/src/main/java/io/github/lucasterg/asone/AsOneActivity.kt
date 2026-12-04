@@ -189,9 +189,15 @@ class AsOneActivity : GameActivity() {
     }
 
     /**
-     * Zapis JPG do Galerii: Pictures/AsOne (MediaStore, bez uprawnień). Plik AsOne o tej samej
-     * nazwie jest nadpisywany. Zwraca miejsce zapisu albo `null` przy błędzie. Wołane z wątku eksportu.
+     * Zapis zdjęcia (JPG, PNG albo WebP – typ po rozszerzeniu nazwy) do Galerii: Pictures/AsOne
+     * (MediaStore, bez uprawnień). Plik AsOne o tej samej nazwie jest nadpisywany. Zwraca miejsce zapisu albo `null` przy błędzie. Wołane z wątku eksportu.
      */
+    private fun imageMime(name: String): String = when (name.substringAfterLast('.').lowercase()) {
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        else -> "image/jpeg"
+    }
+
     fun saveImage(name: String, bytes: ByteArray): String? = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val dir = Environment.DIRECTORY_PICTURES + "/AsOne/"
@@ -205,7 +211,7 @@ class AsOneActivity : GameActivity() {
             )?.use { c -> if (c.moveToFirst()) ContentUris.withAppendedId(collection, c.getLong(0)) else null }
             val uri = existing ?: contentResolver.insert(collection, ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.MIME_TYPE, imageMime(name))
                 put(MediaStore.Images.Media.RELATIVE_PATH, dir)
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             })

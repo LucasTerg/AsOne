@@ -222,10 +222,21 @@ fn resize_raw(
     pixel: fr::PixelType,
     alg: fr::ResizeAlg,
 ) -> Result<Vec<u8>, String> {
+    resize_raw_alpha(src, size, new_size, pixel, alg, false)
+}
+
+fn resize_raw_alpha(
+    src: &[u8],
+    size: [u32; 2],
+    new_size: [u32; 2],
+    pixel: fr::PixelType,
+    alg: fr::ResizeAlg,
+    use_alpha: bool,
+) -> Result<Vec<u8>, String> {
     let src = fr::images::ImageRef::new(size[0], size[1], src, pixel).map_err(|e| e.to_string())?;
     let mut dst = fr::images::Image::new(new_size[0], new_size[1], pixel);
     fr::Resizer::new()
-        .resize(&src, &mut dst, &fr::ResizeOptions::new().resize_alg(alg).use_alpha(false))
+        .resize(&src, &mut dst, &fr::ResizeOptions::new().resize_alg(alg).use_alpha(use_alpha))
         .map_err(|e| format!("Błąd skalowania: {e}"))?;
     Ok(dst.into_vec())
 }
@@ -250,6 +261,16 @@ pub fn resize_rgb(size: [u32; 2], rgb: Vec<u8>, new_size: [u32; 2]) -> Result<([
         return Ok((size, rgb));
     }
     let data = resize_raw(&rgb, size, new_size, fr::PixelType::U8x3, lanczos3())?;
+    Ok((new_size, data))
+}
+
+/// Skalowanie RGBA8 z przezroczystością (eksport PNG/WebP) filtrem Lanczos3 – z uwzględnieniem
+/// alfy, żeby kolor usuniętego tła nie przeciekał na krawędzie obiektu.
+pub fn resize_rgba_alpha(size: [u32; 2], rgba: Vec<u8>, new_size: [u32; 2]) -> Result<([u32; 2], Vec<u8>), String> {
+    if new_size == size {
+        return Ok((size, rgba));
+    }
+    let data = resize_raw_alpha(&rgba, size, new_size, fr::PixelType::U8x4, lanczos3(), true)?;
     Ok((new_size, data))
 }
 

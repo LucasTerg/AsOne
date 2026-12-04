@@ -18,6 +18,8 @@ pub mod fal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod replicate;
 pub mod history;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod instance;
 pub mod lama;
 pub mod loader;
 pub mod platform;

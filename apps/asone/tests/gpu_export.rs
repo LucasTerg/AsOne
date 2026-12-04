@@ -63,3 +63,39 @@ fn eksport_gpu_zgodny_z_cpu() {
         assert!(max_diff <= 1, "GPU i CPU różnią się o {max_diff} dla {edits:?}");
     }
 }
+
+/// PNG / WebP bez tła: kanał alfa z GPU (marginesy, kadr, maska) zgodny z kompozycją CPU,
+/// a kolor – tam, gdzie piksel jest choć trochę widoczny.
+#[test]
+#[ignore = "wymaga GPU"]
+fn eksport_gpu_z_przezroczystoscia_zgodny_z_cpu() {
+    let Some(shared) = gpu() else {
+        panic!("brak adaptera wgpu");
+    };
+    let (w, h) = (131u32, 97u32);
+    let img = RgbaImage::from_fn(w, h, |x, y| Rgba([(x * 255 / w) as u8, (y * 255 / h) as u8, 90, 255]));
+    let mut mask = vec![255u8; (w * h) as usize];
+    stamp_circle(&mut mask, [w, h], [40.0, 40.0], 20.0, false);
+    fill_rect(&mut mask, [w, h], PxRect { x0: 90, y0: 10, x1: 120, y1: 40 }, 100);
+    let gpu_doc = DocGpu::new(&shared, &[MipLevel { size: [w, h], data: img.as_raw().clone() }], &mask);
+    let src = OffscreenSource { source_view: gpu_doc.source_view.clone(), mask_view: gpu_doc.mask_view.clone(), size: [w, h], mip_count: 1 };
+    let edits = EditParams { crop: [0.05, 0.0, 0.95, 1.0], margins: [6, 4, 8, 10], bg_color: None, use_bg_removal: true, overlay: None };
+
+    let (size_gpu, gpu_px) = asone_app::renderer::render_offscreen_rgba(&shared, &src, &edits).unwrap();
+    let (size_cpu, cpu_px) = asone_core::compose::compose_rgba(&img, Some(&mask), &edits);
+    assert_eq!(size_gpu, size_cpu);
+    let mut max_diff = 0u8;
+    for (g, c) in gpu_px.as_chunks::<4>().0.iter().zip(cpu_px.as_chunks::<4>().0) {
+        max_diff = max_diff.max(g[3].abs_diff(c[3]));
+        if c[3] > 0 {
+            max_diff = max_diff.max((0..3).map(|i| g[i].abs_diff(c[i])).max().unwrap());
+        }
+    }
+    assert!(max_diff <= 1, "GPU i CPU różnią się o {max_diff}");
+    assert!(cpu_px.as_chunks::<4>().0.iter().any(|p| p[3] == 0) && cpu_px.as_chunks::<4>().0.iter().any(|p| p[3] == 100));
+
+    // Z wybranym tłem – obraz nieprzezroczysty.
+    let edits = EditParams { bg_color: Some([1.0; 4]), ..edits };
+    let (_, gpu_px) = asone_app::renderer::render_offscreen_rgba(&shared, &src, &edits).unwrap();
+    assert!(gpu_px.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+}

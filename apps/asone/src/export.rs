@@ -5,13 +5,19 @@
 //! * Przeglądarka: odczyt z GPU jest tam asynchroniczny, więc wynik składa rdzeń na CPU
 //!   (identyczna semantyka: `asone_core::compose`), a pliki trafiają do „Pobranych”.
 //!
-//! W obu przypadkach plik powstaje z czystych pikseli – bez EXIF, GPS, ICC i XMP.
+//! W obu przypadkach plik powstaje z czystych pikseli – bez EXIF, GPS, ICC i XMP. Format: JPEG
+//! albo bezstratny z przezroczystością (PNG, WebP) – wtedy bez „Białe tło” marginesy i usunięte tło
+//! zostają przezroczyste.
+//!
+//! „Zapisz” (desktop): ten sam obraz wynikowy zapisany w miejsce otwartego pliku, w jego formacie;
+//! poprzednia wersja pliku trafia do systemowego kosza.
 
 use std::time::Duration;
 
 use asone_core::batch::bg_rgb8;
 use asone_core::edits::EditParams;
-use asone_core::finish::{ExportLimits, Finished, finish_with_margins};
+use asone_core::finish::{ExportLimits, Finished, finish_rgba, finish_with_margins};
+use asone_core::format::OutputFormat;
 use crossbeam_channel::Receiver;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -19,6 +25,7 @@ use crate::renderer::OffscreenSource;
 
 #[derive(Clone, Debug)]
 pub struct ExportSettings {
+    pub format: OutputFormat,
     /// Jakość JPEG 1..=100.
     pub quality: u8,
     /// Limit dłuższego boku w px (`None` = bez zmniejszania).
@@ -47,41 +54,65 @@ pub struct ExportItem {
 
 #[derive(Debug)]
 pub enum ExportMsg {
-    Saved { file_name: String, bytes: u64, size: [u32; 2], quality: u8, notes: Vec<String> },
+    Saved { file_name: String, bytes: u64, size: [u32; 2], quality: u8, format: OutputFormat, notes: Vec<String> },
     Failed { file_name: String, error: String },
     Finished { elapsed: Duration },
 }
 
-/// Warstwa (smartfon), zmniejszenie, limity i kompresja jednego obrazu.
+/// Warstwa (smartfon), zmniejszenie, limity i kompresja jednego obrazu. `pixels` – RGBA8 dla formatów
+/// z przezroczystością ([`OutputFormat::has_alpha`]), w przeciwnym razie RGB8.
 fn finish_image(
     size: [u32; 2],
-    mut rgb: Vec<u8>,
+    mut pixels: Vec<u8>,
     edits: &EditParams,
     overlay: Option<&image::RgbaImage>,
     settings: &ExportSettings,
 ) -> Result<Finished, String> {
+    let alpha = settings.format.has_alpha();
     if let (Some(img), Some(rect)) = (overlay, edits.overlay) {
-        asone_core::compose::draw_overlay(size, &mut rgb, img, rect)?;
+        if alpha {
+            asone_core::compose::draw_overlay_rgba(size, &mut pixels, img, rect)?;
+        } else {
+            asone_core::compose::draw_overlay(size, &mut pixels, img, rect)?;
+        }
+    }
+    if alpha {
+        let bg = edits.bg_color.map(|_| bg_rgb8(edits));
+        return finish_rgba(size, pixels, settings.max_long_side, settings.format, bg, &settings.limits);
     }
     // Z warstwą w marginesie ramka nie jest odtwarzana osobno (warstwa zostałaby zamalowana tłem).
     let margins = if edits.overlay.is_some() { [0; 4] } else { edits.margins };
-    finish_with_margins(size, rgb, margins, settings.max_long_side, settings.quality, bg_rgb8(edits), &settings.limits)
+    finish_with_margins(size, pixels, margins, settings.max_long_side, settings.quality, bg_rgb8(edits), &settings.limits)
 }
 
-fn saved(file_name: String, f: Finished) -> ExportMsg {
-    ExportMsg::Saved { file_name, bytes: f.jpeg.len() as u64, size: f.size, quality: f.quality, notes: f.notes }
-}
-
-/// Zapis gotowego JPG: plik (desktop) albo Galeria (Android, MediaStore przez Kotlin).
+/// Obraz wynikowy z GPU: RGBA8 dla formatów z przezroczystością, RGB8 dla JPEG.
 #[cfg(not(target_arch = "wasm32"))]
-fn store(target: &std::path::Path, jpeg: &[u8]) -> Result<(), String> {
+fn render(
+    shared: &crate::renderer::GpuShared,
+    item: &ExportItem,
+    format: OutputFormat,
+) -> Result<([u32; 2], Vec<u8>), String> {
+    if format.has_alpha() {
+        crate::renderer::render_offscreen_rgba(shared, &item.gpu, &item.edits)
+    } else {
+        crate::renderer::render_offscreen(shared, &item.gpu, &item.edits)
+    }
+}
+
+fn saved(file_name: String, f: Finished, format: OutputFormat) -> ExportMsg {
+    ExportMsg::Saved { file_name, bytes: f.bytes.len() as u64, size: f.size, quality: f.quality, format, notes: f.notes }
+}
+
+/// Zapis gotowego pliku: na dysk (desktop) albo do Galerii (Android, MediaStore przez Kotlin).
+#[cfg(not(target_arch = "wasm32"))]
+fn store(target: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
         let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        crate::android::save_image(&name, jpeg).map(drop)
+        crate::android::save_image(&name, bytes).map(drop)
     }
     #[cfg(not(target_os = "android"))]
-    asone_core::batch::write_atomic(target, jpeg)
+    asone_core::batch::write_atomic(target, bytes)
 }
 
 /// Desktop/Android: renderowanie na GPU w wątku eksportu, kompresja równolegle w puli `rayon`.
@@ -133,7 +164,7 @@ pub fn start_export(
             }
             let _ = slot_tx.send(());
             // Renderowanie na GPU odbywa się sekwencyjnie w tym wątku…
-            match crate::renderer::render_offscreen(&shared, &item.gpu, &item.edits) {
+            match render(&shared, &item, settings.format) {
                 Ok((size, rgb)) => {
                     // …a skalowanie + kompresja równolegle w puli rayon.
                     let (tx, ctx, slot_rx, done_tx) = (tx.clone(), ctx.clone(), slot_rx.clone(), done_tx.clone());
@@ -141,9 +172,9 @@ pub fn start_export(
                     spawned += 1;
                     pool.spawn(move || {
                         let msg = match finish_image(size, rgb, &item.edits, item.overlay.as_deref(), &settings)
-                            .and_then(|f| store(&target, &f.jpeg).map(|()| f))
+                            .and_then(|f| store(&target, &f.bytes).map(|()| f))
                         {
-                            Ok(f) => saved(item.file_name, f),
+                            Ok(f) => saved(item.file_name, f, settings.format),
                             Err(error) => ExportMsg::Failed { file_name: item.file_name, error },
                         };
                         let _ = slot_rx.recv();
@@ -177,13 +208,17 @@ pub fn start_export(items: Vec<ExportItem>, settings: ExportSettings, ctx: egui:
         let (tx, ctx, settings) = (tx.clone(), ctx.clone(), settings.clone());
         Tasks.spawn(move || {
             let result = crate::loader::decode_for_gpu(&item.source, item.max_texture_dim).and_then(|(img, _)| {
-                let (size, rgb) = asone_core::compose::compose_rgb(&img, Some(&item.mask), &item.edits);
-                let f = finish_image(size, rgb, &item.edits, item.overlay.as_deref(), &settings)?;
-                crate::platform::download(&item.file_name, &f.jpeg, "image/jpeg")?;
+                let (size, pixels) = if settings.format.has_alpha() {
+                    asone_core::compose::compose_rgba(&img, Some(&item.mask), &item.edits)
+                } else {
+                    asone_core::compose::compose_rgb(&img, Some(&item.mask), &item.edits)
+                };
+                let f = finish_image(size, pixels, &item.edits, item.overlay.as_deref(), &settings)?;
+                crate::platform::download(&item.file_name, &f.bytes, settings.format.mime())?;
                 Ok(f)
             });
             let msg = match result {
-                Ok(f) => saved(item.file_name, f),
+                Ok(f) => saved(item.file_name, f, settings.format),
                 Err(error) => ExportMsg::Failed { file_name: item.file_name, error },
             };
             let _ = tx.send(msg);
@@ -192,6 +227,57 @@ pub fn start_export(items: Vec<ExportItem>, settings: ExportSettings, ctx: egui:
     }
     Tasks.spawn(move || {
         let _ = tx.send(ExportMsg::Finished { elapsed: started.elapsed() });
+        ctx.request_repaint();
+    });
+    rx
+}
+
+/// Wynik „Zapisz”: rozmiar pliku i czy poprzednia wersja trafiła do kosza.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[derive(Debug)]
+pub struct SavedInPlace {
+    pub bytes: u64,
+    pub trashed: bool,
+}
+
+/// „Zapisz”: obraz wynikowy (kadr, marginesy, tło, maska, warstwa) w miejsce otwartego pliku, w jego
+/// formacie (po rozszerzeniu), bez zmniejszania i limitów eksportu. JPEG w jakości `quality`, pozostałe
+/// bezstratnie z przezroczystością. Poprzednia wersja trafia najpierw do systemowego kosza – gdy kosz
+/// nie działa (np. dysk bez kosza), plik jest i tak nadpisywany, a wynik to zgłasza.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub fn save_in_place(
+    shared: std::sync::Arc<crate::renderer::GpuShared>,
+    item: ExportItem,
+    target: std::path::PathBuf,
+    quality: u8,
+    ctx: egui::Context,
+) -> Receiver<Result<SavedInPlace, String>> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    crate::platform::spawn_detached("save", move || {
+        let result = (|| {
+            let format = OutputFormat::from_path(&target)
+                .ok_or_else(|| t!("Nie umiem zapisać w tym formacie – użyj „Zapisz z zakładek”").to_string())?;
+            let (size, mut pixels) = render(&shared, &item, format)?;
+            if let (Some(img), Some(rect)) = (item.overlay.as_deref(), item.edits.overlay) {
+                if format.has_alpha() {
+                    asone_core::compose::draw_overlay_rgba(size, &mut pixels, img, rect)?;
+                } else {
+                    asone_core::compose::draw_overlay(size, &mut pixels, img, rect)?;
+                }
+            }
+            let bytes = if format.has_alpha() {
+                asone_core::format::encode_rgba(format, size, &pixels)?
+            } else {
+                asone_core::jpeg::encode_jpeg(&pixels, size, quality.clamp(1, 100))?
+            };
+            drop(pixels);
+            let trashed = target.exists() && crate::platform::move_to_trash(std::slice::from_ref(&target)).is_ok();
+            asone_core::batch::write_atomic(&target, &bytes).map_err(|e| {
+                if trashed { t!("{e} – poprzednia wersja pliku jest w koszu", e = crate::i18n::tr_core(&e)) } else { e }
+            })?;
+            Ok(SavedInPlace { bytes: bytes.len() as u64, trashed })
+        })();
+        let _ = tx.send(result);
         ctx.request_repaint();
     });
     rx
@@ -208,20 +294,34 @@ mod tests {
         let rgb = vec![255u8; 600 * 500 * 3];
         let edits = EditParams { margins: [0, 0, 0, 100], overlay: Some([20.0, 100.0, 60.0, 200.0]), ..Default::default() };
         let phone = image::RgbaImage::from_pixel(30, 100, image::Rgba([0, 0, 200, 255]));
-        let settings = ExportSettings {
+        let mut settings = ExportSettings {
+            format: OutputFormat::Jpeg,
             quality: 95,
             max_long_side: None,
             out_dir: std::path::PathBuf::new(),
             limits: ExportLimits::default(),
         };
         let f = finish_image(size, rgb.clone(), &edits, Some(&phone), &settings).unwrap();
-        let img = image::load_from_memory(&f.jpeg).unwrap().to_rgb8();
+        let img = image::load_from_memory(&f.bytes).unwrap().to_rgb8();
         assert_eq!(img.dimensions(), (600, 500));
         let p = img.get_pixel(50, 200).0;
         assert!(p[2] > 150 && p[0] < 60, "smartfon: {p:?}");
         assert!(img.get_pixel(50, 50).0.iter().all(|&c| c > 240), "tło nad smartfonem");
         let f = finish_image(size, rgb, &edits, None, &settings).unwrap();
-        let img = image::load_from_memory(&f.jpeg).unwrap().to_rgb8();
+        let img = image::load_from_memory(&f.bytes).unwrap().to_rgb8();
         assert!(img.get_pixel(50, 200).0.iter().all(|&c| c > 240));
+
+        // PNG bez tła: margines przezroczysty, smartfon w nim nieprzezroczysty.
+        settings.format = OutputFormat::Png;
+        let edits = EditParams { bg_color: None, ..edits };
+        let mut rgba = vec![255u8; 600 * 500 * 4];
+        for p in rgba.as_chunks_mut::<4>().0 {
+            p[3] = 0;
+        }
+        let f = finish_image(size, rgba, &edits, Some(&phone), &settings).unwrap();
+        let img = image::load_from_memory(&f.bytes).unwrap().to_rgba8();
+        assert_eq!(img.get_pixel(50, 50)[3], 0, "przezroczyste tło nad smartfonem");
+        let p = img.get_pixel(50, 200).0;
+        assert!(p[3] == 255 && p[2] > 150, "smartfon: {p:?}");
     }
 }

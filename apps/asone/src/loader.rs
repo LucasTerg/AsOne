@@ -94,6 +94,11 @@ impl Loader {
         Self { tasks: Tasks::new("load", 4), tx, rx, ctx, gpu }
     }
 
+    /// Kontekst egui (do budzenia interfejsu z innych zadań w tle).
+    pub fn ctx(&self) -> &egui::Context {
+        &self.ctx
+    }
+
     pub fn request_thumbnail(&self, id: DocId, source: ImageSource) {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         self.tasks.spawn(move || {
