@@ -109,7 +109,8 @@ pub fn free_memory_bytes() -> Option<u64> {
 
 /// Przed przebiegiem: czy starczy pamięci (z zapasem 1 GB), żeby system nie zabił programu.
 /// `on_gpu` – wczytana sesja liczy na GPU: bufory przebiegu są już przydzielone (w pamięci karty albo,
-/// przy pamięci wspólnej z procesorem, w RAM) i kolejny przebieg prawie nic nie dokłada.
+/// przy pamięci wspólnej z procesorem, w RAM) i kolejny przebieg prawie nic nie dokłada. Gdy przebieg
+/// na GPU się nie uda, przed sesją CPU pamięć jest sprawdzana od nowa (w `reopen_cpu`).
 #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 fn check_memory(model: AiModel, loaded: bool, on_gpu: bool) -> Result<(), AiError> {
     if loaded && on_gpu {
@@ -434,14 +435,18 @@ impl BackgroundRemover for OnnxBackgroundRemover {
             let Some((_, _, ort)) = guard.as_mut() else { unreachable!() };
             let res = ort.run_with_fallback(
                 "RMBG",
-                |session| run_rmbg(session, &input, model),
-                || open_ort_session(path, false, false).map(|s| s.into_inner()),
+                |session| run_rmbg(session, &input, model).map_err(AiError::Inference),
+                || {
+                    // Sesja GPU już zwolniona: CPU wczyta wagi od nowa i potrzebuje pełnej pamięci przebiegu.
+                    check_memory(model, false, false)?;
+                    open_ort_session(path, false, false).map(|s| s.into_inner()).map_err(AiError::Inference)
+                },
             );
             if res.is_err() && !ort.is_open() {
                 *guard = None;
             }
             trim_heap();
-            res.map_err(AiError::Inference)
+            res
         }
         #[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
         unreachable!()
@@ -743,6 +748,13 @@ mod tests {
         );
         assert_eq!(err, Err("uszkodzony model"));
         assert_eq!(cpu_only.into_inner(), 7);
+
+        // Błąd GPU, a na sesję CPU brak pamięci → kontrolowany błąd, sesja zamknięta (nic nie zostaje w pamięci).
+        let mut s = FallbackSession::new(1u32, true);
+        let err = s.run_with_fallback::<(), _>("test", |_| Err("błąd sterownika GPU"), || Err("za mało pamięci"));
+        assert_eq!(err, Err("za mało pamięci"));
+        assert!(!s.is_open());
+        assert!(!s.used_gpu);
     }
 
     #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
