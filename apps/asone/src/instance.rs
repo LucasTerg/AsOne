@@ -152,6 +152,7 @@ fn write_info(info: &Path, port: u16, token: &str) -> Result<(), String> {
 struct Server {
     rx: Receiver<Vec<PathBuf>>,
     stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
     port: u16,
     token: String,
     info: PathBuf,
@@ -166,7 +167,7 @@ impl Server {
         let (tx, rx) = crossbeam_channel::unbounded();
         let stop = Arc::new(AtomicBool::new(false));
         let (stop2, token2) = (stop.clone(), token.clone());
-        crate::platform::spawn_detached("instance", move || {
+        let thread = std::thread::Builder::new().name("asone-instance".into()).spawn(move || {
             for stream in listener.incoming() {
                 if stop2.load(Ordering::Relaxed) {
                     break;
@@ -194,15 +195,34 @@ impl Server {
                 }
             }
         });
-        Ok(Self { rx, stop, port, token, info })
+        let thread = Some(thread.map_err(|e| e.to_string())?);
+        Ok(Self { rx, stop, thread, port, token, info })
+    }
+}
+
+impl Server {
+    /// Zatrzymuje przyjmowanie zgłoszeń i czeka na wątek (najwyżej czas obsługi jednego zgłoszenia),
+    /// a potem oddaje to, co już przyjęto – potwierdzone pliki nie przepadają.
+    fn shutdown(mut self) -> Vec<Vec<PathBuf>> {
+        self.stop_accepting();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        self.rx.try_iter().collect()
+    }
+
+    fn stop_accepting(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        // Budzi `accept`, żeby wątek zauważył zatrzymanie.
+        let _ = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)), Duration::from_millis(200));
     }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        // Budzi `accept`, żeby wątek zauważył zatrzymanie.
-        let _ = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)), Duration::from_millis(200));
+        if self.thread.is_some() {
+            self.stop_accepting();
+        }
         // Plik usuwamy tylko, gdy wskazuje jeszcze na to okno (inne mogło go już przejąć).
         if std::fs::read_to_string(&self.info).is_ok_and(|t| parse_info(&t).is_some_and(|(_, tok)| tok == self.token)) {
             let _ = std::fs::remove_file(&self.info);
@@ -214,6 +234,8 @@ impl Drop for Server {
 #[derive(Default)]
 pub struct InstanceState {
     server: Option<Server>,
+    /// Pliki przyjęte tuż przed zatrzymaniem nasłuchu – jeszcze do otwarcia.
+    leftover: Vec<Vec<PathBuf>>,
     /// Nie udało się uruchomić nasłuchu – bez ponawiania w każdej klatce (do zmiany opcji).
     failed: bool,
 }
@@ -222,7 +244,9 @@ impl InstanceState {
     /// Uruchamia albo zatrzymuje nasłuch według opcji. Zwraca błąd (raz), gdy nasłuch nie wystartował.
     pub fn sync(&mut self, enabled: bool, ctx: &egui::Context) -> Option<String> {
         if !enabled {
-            self.server = None;
+            if let Some(server) = self.server.take() {
+                self.leftover.extend(server.shutdown());
+            }
             self.failed = false;
             return None;
         }
@@ -243,7 +267,10 @@ impl InstanceState {
     }
 
     /// Pliki z kolejnego uruchomienia (po jednej paczce).
-    pub fn try_recv(&self) -> Option<Vec<PathBuf>> {
+    pub fn try_recv(&mut self) -> Option<Vec<PathBuf>> {
+        if !self.leftover.is_empty() {
+            return Some(self.leftover.remove(0));
+        }
         self.server.as_ref()?.rx.try_recv().ok()
     }
 }
@@ -306,8 +333,14 @@ mod tests {
         assert!(!forward_via(&info, &paths));
         write_info(&info, server.port, &server.token).unwrap();
 
+        // Zatrzymanie nasłuchu oddaje pliki przyjęte, a jeszcze nieodebrane.
+        assert!(forward_via(&info, &paths));
+        let mut state = InstanceState { server: Some(server), ..Default::default() };
+        assert_eq!(state.sync(false, &egui::Context::default()), None);
+        assert_eq!(state.try_recv(), Some(paths.clone()));
+        assert_eq!(state.try_recv(), None);
+
         // Po zamknięciu okna plik znika, a kolejne uruchomienie otwiera nowe okno.
-        drop(server);
         assert!(!info.exists());
         assert!(!forward_via(&info, &paths));
         let _ = std::fs::remove_dir_all(&dir);

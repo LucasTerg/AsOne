@@ -409,13 +409,20 @@ impl AsOneApp {
     /// Pliki i foldery na listę, a zdjęcia od razu do zakładek.
     fn open_paths(&mut self, paths: Vec<PathBuf>) {
         let files = asone_core::imageio::expand_paths(paths);
-        if !files.is_empty() {
-            let first_new = self.order.len();
-            self.add_sources(files.into_iter().map(ImageSource::Path).collect(), 0);
-            let new_ids = self.order[first_new..].to_vec();
-            for id in new_ids {
-                self.open_doc(id);
-            }
+        if files.is_empty() {
+            return;
+        }
+        let sources: Vec<ImageSource> = files.into_iter().map(ImageSource::Path).collect();
+        let keys: Vec<String> = sources.iter().map(ImageSource::key).collect();
+        self.add_sources(sources, 0);
+        // Także zdjęcia, które już były na liście (np. po zamknięciu zakładki) – open_doc
+        // tylko aktywuje istniejącą zakładkę, bez duplikatu.
+        let ids: Vec<DocId> = keys
+            .iter()
+            .filter_map(|k| self.order.iter().copied().find(|id| self.docs.get(id).is_some_and(|d| d.source.key() == *k)))
+            .collect();
+        for id in ids {
+            self.open_doc(id);
         }
     }
 
@@ -423,14 +430,14 @@ impl AsOneApp {
     /// uruchomienia (np. „Otwórz” w Dolphinie) otwiera tutaj i wyciąga okno na wierzch.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     fn poll_instance(&mut self, ctx: &egui::Context) {
-        // Najpierw przyjęte już pliki – wyłączenie opcji poniżej zamyka nasłuch razem z kolejką.
+        // Wyłączenie opcji zatrzymuje nasłuch, a przyjęte już pliki zostają w kolejce do otwarcia.
+        if let Some(error) = self.instance.sync(self.settings.single_instance, ctx) {
+            self.toast(t!("Jedno okno programu: {e}", e = error), true);
+        }
         let mut any = false;
         while let Some(paths) = self.instance.try_recv() {
             any = true;
             self.open_paths(paths);
-        }
-        if let Some(error) = self.instance.sync(self.settings.single_instance, ctx) {
-            self.toast(t!("Jedno okno programu: {e}", e = error), true);
         }
         if any {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));

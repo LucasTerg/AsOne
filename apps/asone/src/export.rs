@@ -297,17 +297,31 @@ fn replace_with_backup(
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let staging = target.with_file_name(format!(".{name}.asone-{}-{n}.part", std::process::id()));
-    let write = || -> std::io::Result<()> {
+    // Plik tymczasowy od początku prywatny (0600); przed podmianą dostaje uprawnienia oryginału.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    // Błąd otwarcia (np. taki plik już jest) – nie sprzątamy cudzego pliku.
+    let mut file = options.open(&staging).map_err(|e| t!("Błąd zapisu: {e} – nic nie nadpisano", e = e))?;
+    let written = {
         use std::io::Write;
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&staging)?;
-        f.write_all(bytes)?;
-        f.sync_all()
+        file.write_all(bytes).and_then(|()| file.sync_all())
     };
-    if let Err(e) = write() {
+    drop(file);
+    if let Err(e) = written {
         let _ = std::fs::remove_file(&staging);
         return Err(t!("Błąd zapisu: {e} – nic nie nadpisano", e = e));
     }
-    let existed = target.exists();
+    let original = std::fs::metadata(target).ok();
+    let existed = original.is_some();
+    if let Some(meta) = &original {
+        let _ = std::fs::set_permissions(&staging, meta.permissions());
+    }
+    sync_dir(target);
     if existed && let Err(e) = backup(target) {
         let _ = std::fs::remove_file(&staging);
         return Err(t!("{e} – poprzedniej wersji nie da się przenieść do kosza, więc nic nie nadpisano", e = crate::i18n::tr_core(&e)));
@@ -319,7 +333,20 @@ fn replace_with_backup(
             staging = staging.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
         )
     })?;
+    sync_dir(target);
     Ok(existed)
+}
+
+/// Utrwala wpisy katalogu pliku (nowa nazwa po `rename`) – POSIX; na innych systemach nic.
+/// Najlepszy wysiłek: plik jest już zapisany i zsynchronizowany, a błąd tu go nie cofa.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn sync_dir(path: &std::path::Path) {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 #[cfg(test)]
@@ -384,6 +411,15 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"nowy");
         let leftovers = std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".part")).count();
         assert_eq!(leftovers, 0);
+
+        // Uprawnienia oryginału zostają (prywatny plik nie staje się czytelny dla innych).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+            replace_with_backup(&target, b"czwarty", |p| std::fs::remove_file(p).map_err(|e| e.to_string())).unwrap();
+            assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
