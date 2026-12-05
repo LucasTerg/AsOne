@@ -241,30 +241,30 @@ fn download(url: &str, dest: &Path) -> Result<(), String> {
 
 #[cfg(target_arch = "wasm32")]
 fn download(_url: &str, _dest: &Path) -> Result<(), String> {
-    Err(t!("waifu2x działa lokalnie na Linux, Windows i macOS").into())
+    Err(t!("waifu2x działa lokalnie na Linux, Windows, macOS i Androidzie").into())
 }
 
 /// Sesja ONNX na czas jednego powiększenia.
 struct Session {
-    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
     ort: crate::ai::OrtSession,
-    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
     model: PathBuf,
 }
 
 impl Session {
-    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
     fn open(model: &Path, use_gpu: bool) -> Result<Self, String> {
         let ort = crate::ai::open_ort_session(model, use_gpu, true).map_err(|e| format!("waifu2x: {e}"))?;
         Ok(Self { ort, model: model.to_path_buf() })
     }
 
-    #[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
+    #[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android"))))]
     fn open(_model: &Path, _use_gpu: bool) -> Result<Self, String> {
-        Err(t!("waifu2x działa lokalnie na Linux, Windows i macOS").into())
+        Err(t!("waifu2x działa lokalnie na Linux, Windows, macOS i Androidzie").into())
     }
 
-    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
     fn run(&mut self, input: &[f32], tile: u32) -> Result<Vec<f32>, String> {
         let model = &self.model;
         self.ort.run_with_fallback(
@@ -274,13 +274,13 @@ impl Session {
         )
     }
 
-    #[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
+    #[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android"))))]
     fn run(&mut self, _input: &[f32], _tile: u32) -> Result<Vec<f32>, String> {
-        Err(t!("waifu2x działa lokalnie na Linux, Windows i macOS").into())
+        Err(t!("waifu2x działa lokalnie na Linux, Windows, macOS i Androidzie").into())
     }
 }
 
-#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 fn run_tile(session: &mut ort::session::Session, input: &[f32], tile: u32) -> Result<Vec<f32>, String> {
     let err = |e: ort::Error| format!("waifu2x: {e}");
     let n = tile as usize;
@@ -318,7 +318,7 @@ mod tests {
     #[test]
     #[ignore = "pobiera model waifu2x i liczy na CPU"]
     fn waifu2x_na_zywo() {
-        let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/sample/produkt-1.jpg");
+        let sample = crate::ai::test_sample();
         let img = asone_core::imageio::decode_path(&sample).unwrap();
         let small = asone_core::imageio::resize_rgba(&img, [400, 300], asone_core::imageio::lanczos3()).unwrap();
         let t = std::time::Instant::now();

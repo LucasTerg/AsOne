@@ -20,10 +20,11 @@ use crate::document::DocId;
 use crate::platform::{ImageSource, Tasks};
 pub use crate::settings::AiModel;
 
-/// Czy ta kompilacja potrafi uruchomić model lokalnie (ONNX Runtime: Linux, Windows, macOS).
-pub const AVAILABLE: bool = cfg!(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")));
+/// Czy ta kompilacja potrafi uruchomić model lokalnie (ONNX Runtime: Linux, Windows, macOS, Android).
+pub const AVAILABLE: bool = cfg!(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")));
 /// Czy lokalne modele ONNX mogą liczyć na GPU: DirectML (Windows), CoreML (macOS), WebGPU (Linux –
-/// gdy obok programu jest wtyczka ONNX Runtime, [`crate::webgpu_ep`]).
+/// gdy obok programu jest wtyczka ONNX Runtime, [`crate::webgpu_ep`]). Android liczy na procesorze: na Pixelu 9 Pro
+/// NNAPI (TPU) nie przyjmuje modeli fp32, a WebGPU (Mali) i XNNPACK były wolniejsze od CPU.
 pub fn gpu_available() -> bool {
     #[cfg(all(feature = "ai", any(target_os = "windows", target_os = "macos")))]
     {
@@ -37,6 +38,11 @@ pub fn gpu_available() -> bool {
     {
         false
     }
+}
+/// Czy model można wybrać na tej platformie. RMBG-2.0 nie na Androidzie: plik 1 GB i ok. 8 GB wolnej pamięci
+/// na przebieg to za dużo na telefon (a liczyłby się minutę i dłużej).
+pub fn model_available(model: AiModel) -> bool {
+    model.is_online() || (AVAILABLE && !(cfg!(target_os = "android") && model == AiModel::Rmbg20))
 }
 /// RMBG-3.0 online (fal.ai) – wszędzie, także w przeglądarce (fal.ai pozwala na zapytania z przeglądarek).
 pub const FAL_AVAILABLE: bool = true;
@@ -93,9 +99,9 @@ pub fn memory_need_gb(model: AiModel) -> (f32, f32) {
     }
 }
 
-/// Wolna pamięć w bajtach: `MemAvailable + SwapFree` (Linux); `None`, gdy nie wiadomo.
+/// Wolna pamięć w bajtach: `MemAvailable + SwapFree` (Linux, Android); `None`, gdy nie wiadomo.
 pub fn free_memory_bytes() -> Option<u64> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let info = std::fs::read_to_string("/proc/meminfo").ok()?;
         let kb = |key: &str| -> Option<u64> {
@@ -103,7 +109,7 @@ pub fn free_memory_bytes() -> Option<u64> {
         };
         Some((kb("MemAvailable:")? + kb("SwapFree:").unwrap_or(0)) * 1024)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     None
 }
 
@@ -111,7 +117,7 @@ pub fn free_memory_bytes() -> Option<u64> {
 /// `on_gpu` – wczytana sesja liczy na GPU: bufory przebiegu są już przydzielone (w pamięci karty albo,
 /// przy pamięci wspólnej z procesorem, w RAM) i kolejny przebieg prawie nic nie dokłada. Gdy przebieg
 /// na GPU się nie uda, przed sesją CPU pamięć jest sprawdzana od nowa (w `reopen_cpu`).
-#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 fn check_memory(model: AiModel, loaded: bool, on_gpu: bool) -> Result<(), AiError> {
     if loaded && on_gpu {
         return Ok(());
@@ -188,13 +194,13 @@ pub fn postprocess(raw: &[f32], model: AiModel) -> GrayImage {
 }
 
 /// Sesja modelu z opcjonalnym awaryjnym przejściem z GPU na CPU podczas wykonania.
-#[cfg(any(test, all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
+#[cfg(any(test, all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android"))))]
 pub(crate) struct FallbackSession<S> {
     session: Option<S>,
     pub used_gpu: bool,
 }
 
-#[cfg(any(test, all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
+#[cfg(any(test, all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android"))))]
 impl<S> FallbackSession<S> {
     pub fn new(session: S, used_gpu: bool) -> Self {
         Self { session: Some(session), used_gpu }
@@ -239,7 +245,7 @@ impl<S> FallbackSession<S> {
 }
 
 /// Próbuje otworzyć sesję z akceleracją GPU, a w razie błędu przechodzi na CPU.
-#[cfg(any(test, all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
+#[cfg(any(test, all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android"))))]
 fn open_with_fallback<S, E: std::fmt::Display>(
     prefer_gpu: bool,
     gpu_available: bool,
@@ -256,11 +262,11 @@ fn open_with_fallback<S, E: std::fmt::Display>(
     try_cpu().map(|s| (s, false))
 }
 
-#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 pub(crate) type OrtSession = FallbackSession<ort::session::Session>;
 
 /// Wspólne ustawienia sesji (CPU i GPU).
-#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 fn session_builder(
     env: &ort::environment::Environment,
     threads: usize,
@@ -283,12 +289,12 @@ fn session_builder(
     Ok(builder)
 }
 
-#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 fn cpu_ep() -> ort::ep::ExecutionProviderDispatch {
     ort::ep::CPU::default().with_arena_allocator(false).build()
 }
 
-#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 fn build_session_with_eps(
     builder: ort::session::builder::SessionBuilder,
     model: &Path,
@@ -326,8 +332,18 @@ fn build_gpu_session(
     crate::webgpu_ep::build_session(env, builder, model)
 }
 
+/// Android: bez akceleracji – [`gpu_available`] zwraca `false`, więc [`open_with_fallback`] tego nie woła.
+#[cfg(all(feature = "ai", target_os = "android"))]
+fn build_gpu_session(
+    _env: &ort::environment::Environment,
+    _builder: ort::session::builder::SessionBuilder,
+    _model: &Path,
+) -> Result<ort::session::Session, String> {
+    Err("Android: brak akceleracji GPU".into())
+}
+
 /// Współdzielone środowisko ONNX Runtime (w `ort` dozwolone jest tylko jedno na cały proces).
-#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 fn ort_env() -> Result<&'static ort::environment::Environment, String> {
     static ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
     if let Some(env) = ENV.get() {
@@ -338,14 +354,30 @@ fn ort_env() -> Result<&'static ort::environment::Environment, String> {
     if let Some(env) = ENV.get() {
         return Ok(env);
     }
-    let env = ort::init().with_name("asone").build().map_err(|e| e.to_string())?;
+    // Telemetria wyłączona: zdjęcia i modele zostają na urządzeniu (paczki Microsoftu, np. ta z Androida, mają ją
+    // domyślnie włączoną; w binarkach pyke jej nie ma).
+    let env = ort_builder()?.with_name("asone").with_telemetry(false).build().map_err(|e| e.to_string())?;
     let _ = ENV.set(env);
     Ok(ENV.get().expect("ort env initialized"))
 }
 
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn ort_builder() -> Result<ort::environment::EnvironmentBuilder, String> {
+    Ok(ort::init())
+}
+
+/// Android: `libonnxruntime.so` z APK (obok `libasone_app.so`) wczytywana przy pierwszym użyciu modelu – brak
+/// albo uszkodzona biblioteka to błąd modelu, nie zamknięcie aplikacji (`ort::init` by spanikował).
+/// `ORT_DYLIB_PATH` – inna ścieżka (testy przez `adb shell`).
+#[cfg(all(feature = "ai", target_os = "android"))]
+fn ort_builder() -> Result<ort::environment::EnvironmentBuilder, String> {
+    let path = std::env::var_os("ORT_DYLIB_PATH").filter(|p| !p.is_empty()).unwrap_or_else(|| "libonnxruntime.so".into());
+    ort::init_from(&path).map_err(|e| format!("ONNX Runtime ({}): {e}", Path::new(&path).display()))
+}
+
 /// Otwiera sesję ONNX Runtime z opcjonalną akceleracją GPU (DirectML / CoreML / WebGPU) i automatycznym
 /// powrotem na CPU, jeśli rejestracja lub kompilacja grafu dla GPU się nie powiedzie.
-#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 pub(crate) fn open_ort_session(model: &Path, prefer_gpu: bool, prepacking: bool) -> Result<OrtSession, String> {
     let env = ort_env()?;
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -368,7 +400,16 @@ pub(crate) fn test_gpu() -> bool {
     std::env::var("ASONE_GPU").as_deref() == Ok("1")
 }
 
-#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+/// Zdjęcie do testów na prawdziwych modelach: `ASONE_SAMPLE` (np. na telefonie przez `adb shell`), inaczej
+/// przykład z repozytorium.
+#[cfg(test)]
+pub(crate) fn test_sample() -> PathBuf {
+    std::env::var_os("ASONE_SAMPLE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/sample/produkt-1.jpg"))
+}
+
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 fn run_rmbg(session: &mut ort::session::Session, input: &[f32], model: AiModel) -> Result<GrayImage, String> {
     let err = |e: ort::Error| e.to_string();
     let output_name = session
@@ -385,14 +426,14 @@ fn run_rmbg(session: &mut ort::session::Session, input: &[f32], model: AiModel) 
 /// ONNX Runtime: sesja tworzona przy pierwszym użyciu i trzymana dla ostatniego pliku modelu oraz trybu GPU/CPU.
 #[derive(Default)]
 pub struct OnnxBackgroundRemover {
-    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
     session: std::sync::Mutex<Option<(PathBuf, bool, OrtSession)>>,
 }
 
 impl OnnxBackgroundRemover {
     /// Zwalnia sesję ONNX (wagi modelu i bufory) – kolejne użycie wczyta model od nowa.
     pub fn release(&self) {
-        #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
         drop(self.session.lock().unwrap_or_else(|e| e.into_inner()).take());
         trim_heap();
     }
@@ -407,16 +448,19 @@ impl BackgroundRemover for OnnxBackgroundRemover {
         if !AVAILABLE {
             let _ = (model, image, use_gpu);
             return Err(AiError::BackendUnavailable(
-                "modele lokalne działają na Linux, Windows i macOS – tutaj wybierz RMBG-3.0 online (fal.ai) \
+                "modele lokalne działają na Linux, Windows, macOS i Androidzie – tutaj wybierz RMBG-3.0 online (fal.ai) \
                  w Ustawienia › Preferencje › Usuwanie tła (AI)"
                     .into(),
             ));
+        }
+        if !model_available(model) {
+            return Err(AiError::BackendUnavailable(t!("{model} nie działa na tym urządzeniu – wybierz RMBG-1.4", model = model.label())));
         }
         if !path.is_file() {
             let _ = use_gpu;
             return Err(AiError::ModelMissing(path.to_path_buf()));
         }
-        #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
         {
             let prefer_gpu = use_gpu && gpu_available();
             let input = preprocess(image, model).map_err(AiError::Inference)?;
@@ -448,7 +492,7 @@ impl BackgroundRemover for OnnxBackgroundRemover {
             trim_heap();
             res
         }
-        #[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
+        #[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android"))))]
         unreachable!()
     }
 }
@@ -606,7 +650,7 @@ pub enum DownloadMsg {
 }
 
 /// Pobiera model do `dest` (przez plik `.part`), z tokenem Hugging Face, jeśli podany.
-#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 pub fn download_model(model: crate::settings::ModelFile, dest: PathBuf, token: String, ctx: egui::Context) -> Receiver<DownloadMsg> {
     let (tx, rx) = crossbeam_channel::unbounded();
     crate::platform::spawn_detached("download", move || {
@@ -691,6 +735,14 @@ mod tests {
     }
 
     #[test]
+    fn modele_dostepne_na_platformie() {
+        // Online wszędzie; lokalne tam, gdzie jest ONNX Runtime; RMBG-2.0 (≈ 8 GB RAM) nie na telefonie.
+        assert!(model_available(AiModel::Rmbg30Fal));
+        assert_eq!(model_available(AiModel::Rmbg14), AVAILABLE);
+        assert_eq!(model_available(AiModel::Rmbg20), AVAILABLE && !cfg!(target_os = "android"));
+    }
+
+    #[test]
     fn otwieranie_sesji_z_fallbackiem_na_cpu() {
         let model = Path::new("model.onnx");
         // Wyłączone GPU → od razu CPU, nawet gdy platforma ma GPU.
@@ -757,7 +809,7 @@ mod tests {
         assert!(!s.used_gpu);
     }
 
-    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
     #[test]
     fn wspoldzielone_srodowisko_ort() {
         let a = ort_env().unwrap();
@@ -790,7 +842,7 @@ mod tests {
             .map(PathBuf::from)
             .unwrap_or_else(|_| crate::settings::default_models_dir().join(AiModel::Rmbg14.file_name()));
         assert!(path.is_file(), "brak modelu: {}", path.display());
-        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/sample/produkt-1.jpg");
+        let sample = test_sample();
         let img = asone_core::imageio::decode_path(&sample).unwrap();
         let t = std::time::Instant::now();
         let mask = OnnxBackgroundRemover::default().predict_mask(AiModel::Rmbg14, &path, &img, test_gpu()).unwrap();
@@ -819,7 +871,7 @@ mod tests {
         }
         let path = PathBuf::from(std::env::var("ASONE_RMBG_MODEL").expect("ASONE_RMBG_MODEL"));
         let model = if std::env::var("ASONE_RMBG_KIND").as_deref() == Ok("20") { AiModel::Rmbg20 } else { AiModel::Rmbg14 };
-        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/sample/produkt-1.jpg");
+        let sample = test_sample();
         let img = asone_core::imageio::decode_path(&sample).unwrap();
         let remover = OnnxBackgroundRemover::default();
         for i in 0..3 {

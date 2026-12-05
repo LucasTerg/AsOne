@@ -103,7 +103,7 @@ pub fn inpaint(model: &Path, image: &RgbaImage, sel: PxRect, use_gpu: bool) -> R
 }
 
 /// Jeden przebieg modelu (sesja tworzona na czas zadania – retusz jest okazjonalny).
-#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 fn run_model(model: &Path, image: &[f32], mask: &[f32], use_gpu: bool) -> Result<Vec<f32>, String> {
     let mut ort = crate::ai::open_ort_session(model, use_gpu, true).map_err(|e| format!("LaMa: {e}"))?;
     ort.run_with_fallback(
@@ -113,7 +113,7 @@ fn run_model(model: &Path, image: &[f32], mask: &[f32], use_gpu: bool) -> Result
     )
 }
 
-#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 fn run_lama_once(session: &mut ort::session::Session, image: &[f32], mask: &[f32]) -> Result<Vec<f32>, String> {
     let err = |e: ort::Error| format!("LaMa: {e}");
     // Kolejność wejść z modelu: „image” i „mask” (gdyby maska była pierwsza – zamiana).
@@ -134,9 +134,9 @@ fn run_lama_once(session: &mut ort::session::Session, image: &[f32], mask: &[f32
     Ok(raw.to_vec())
 }
 
-#[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
+#[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android"))))]
 fn run_model(_model: &Path, _image: &[f32], _mask: &[f32], _use_gpu: bool) -> Result<Vec<f32>, String> {
-    Err(t!("Retusz LaMa działa lokalnie w wersji na Linux, Windows i macOS").into())
+    Err(t!("Retusz LaMa działa lokalnie w wersjach na Linux, Windows, macOS i Androida").into())
 }
 
 #[cfg(test)]
@@ -159,7 +159,7 @@ mod tests {
     #[ignore = "wymaga pliku modelu LaMa (~208 MB)"]
     fn lama_na_zywo() {
         let model = std::path::PathBuf::from(std::env::var("ASONE_LAMA").expect("ASONE_LAMA"));
-        let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/sample/produkt-1.jpg");
+        let sample = crate::ai::test_sample();
         let mut img = asone_core::imageio::decode_path(&sample).unwrap();
         let sel = PxRect { x0: 1150, y0: 200, x1: 1300, y1: 300 };
         let before = *img.get_pixel(1225, 250);

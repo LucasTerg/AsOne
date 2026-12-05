@@ -982,7 +982,18 @@ pub enum PrefsSection {
 
 /// Katalog modeli AI w danych aplikacji (np. `~/.local/share/asone/models`).
 pub fn default_models_dir() -> std::path::PathBuf {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_os = "android")]
+    {
+        // Prywatny katalog aplikacji wyłączony z kopii zapasowej (`getNoBackupFilesDir()`, obok `files/`): modele
+        // (setki MB) da się pobrać od nowa, a powyżej 25 MB Android przestałby robić kopię ustawień z `files/`.
+        crate::ANDROID_APP
+            .get()
+            .and_then(|app| app.internal_data_path())
+            .and_then(|files| files.parent().map(|data| data.join("no_backup")))
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join("models")
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     {
         eframe::storage_dir("asone").unwrap_or_else(|| std::path::PathBuf::from(".")).join("models")
     }

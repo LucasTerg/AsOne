@@ -57,6 +57,8 @@ pasted product name (`Mug-ASONE-Classic-1.jpg`, `-2.jpg`, …).
 - **GPU acceleration** of the local models (optional, off by default) – DirectML on Windows, CoreML
   on macOS, WebGPU (Vulkan) on Linux through the ONNX Runtime plugin bundled with the packages
   (`onnxruntime-ep-webgpu`, MIT); falls back to the CPU on any error.
+- **Android** – the local models (RMBG-1.4, LaMa, waifu2x) run on the phone's CPU; RMBG-2.0 is too
+  large for a phone.
 - **Phone overlay** – adds a 500 px white strip and pastes a phone photo you can move and scale.
 - **Metadata panel** – where the file came from, copyright and license, AI markers, GPS; export
   strips all metadata.

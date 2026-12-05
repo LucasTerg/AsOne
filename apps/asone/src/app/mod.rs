@@ -1015,15 +1015,15 @@ impl AsOneApp {
         if self.ai_download.is_some() {
             return;
         }
-        #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
         {
             let rx = crate::ai::download_model(model, path, token, ctx.clone());
             self.ai_download = Some(AiDownload { rx, model, done: 0, total: None });
         }
-        #[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
+        #[cfg(not(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android"))))]
         {
             let _ = (ctx, model, path, token);
-            self.toast(t!("Pobieranie modeli AI działa w wersji desktopowej"), true);
+            self.toast(t!("Pobieranie modeli AI działa w wersjach na Linux, Windows, macOS i Androida"), true);
         }
     }
 

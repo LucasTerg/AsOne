@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# APK AsOne lokalnie, w kontenerach Podman: cargo ndk → android/app/src/main/jniLibs,
-# potem Gradle → dist/AsOne-<wersja>-android.apk.
+# APK AsOne lokalnie, w kontenerach Podman: cargo ndk → android/app/src/main/jniLibs, ONNX Runtime
+# (packaging/android/onnxruntime.sh: curl, python3), potem Gradle → dist/AsOne-<wersja>-android.apk.
 #
 #   packaging/android/build-local.sh
 #
@@ -41,6 +41,9 @@ podman run --rm \
   -e RUSTFLAGS='-C link-arg=-Wl,-z,max-page-size=16384' -e CARGO_PROFILE_RELEASE_STRIP=symbols \
   "$IMAGE" bash -c 'set -euo pipefail; export PATH="/cargo-bin/bin:$PATH"
     cargo ndk -t arm64-v8a -t x86_64 -o android/app/src/main/jniLibs build --release -p asone --lib'
+
+# ONNX Runtime (lokalne modele AI) – sama libonnxruntime.so do jniLibs, licencje do assets.
+"$ROOT/packaging/android/onnxruntime.sh"
 
 echo "==> Gradle assembleRelease"
 SIGN=()

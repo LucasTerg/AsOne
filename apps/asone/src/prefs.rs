@@ -584,7 +584,7 @@ fn retouch_page(ui: &mut Ui, s: &mut Settings, download: Option<&DownloadView>, 
          produktu mogą wyjść rozmyte – wtedy Cofnij nie pomoże, ale „Przywróć oryginał” wczyta plik od nowa."),
     );
     if !crate::ai::AVAILABLE {
-        ui.colored_label(pal.warning, t!("Retusz LaMa działa lokalnie na Linux, Windows i macOS – w tej wersji jest niedostępny."));
+        ui.colored_label(pal.warning, t!("Retusz LaMa działa lokalnie na Linux, Windows, macOS i Androidzie – w tej wersji jest niedostępny."));
     }
     ui.add_space(8.0);
     ui.checkbox(&mut s.lama_enabled, egui::RichText::new(t!("Używam retuszu LaMa")).strong())
@@ -668,7 +668,7 @@ fn upscale_page(ui: &mut Ui, s: &mut Settings) {
         ),
     );
     if !crate::ai::AVAILABLE {
-        ui.colored_label(pal.warning, t!("waifu2x działa lokalnie na Linux, Windows i macOS – w tej wersji jest niedostępny."));
+        ui.colored_label(pal.warning, t!("waifu2x działa lokalnie na Linux, Windows, macOS i Androidzie – w tej wersji jest niedostępny."));
     }
     ui.add_space(8.0);
     ui.checkbox(&mut s.waifu2x_enabled, egui::RichText::new(t!("Używam waifu2x")).strong())
@@ -859,18 +859,21 @@ fn ai_page(ui: &mut Ui, s: &mut Settings, download: Option<&DownloadView>, resul
     ui.heading(t!("Usuwanie tła (AI)"));
     if s.ai_model.is_online() {
         ui.colored_label(pal.warning, t!("RMBG-3.0 online: zdjęcie jest wysyłane do fal.ai, każde usunięcie tła jest płatne."));
-    } else {
+    } else if crate::ai::model_available(AiModel::Rmbg20) {
         ui.colored_label(pal.text_dim, t!("Modele BRIA RMBG-1.4 i 2.0 działają lokalnie – zdjęcia nie są nigdzie wysyłane."));
+    } else {
+        ui.colored_label(pal.text_dim, t!("Model BRIA RMBG-1.4 działa lokalnie – zdjęcia nie są nigdzie wysyłane."));
     }
     if !crate::ai::AVAILABLE {
         ui.colored_label(
             pal.warning,
-            t!("Na tej platformie działa model online RMBG-3.0 (fal.ai); modele lokalne – tylko na Linux, Windows i macOS."),
+            t!("Na tej platformie działa model online RMBG-3.0 (fal.ai); modele lokalne – tylko na Linux, Windows, macOS i Androidzie."),
         );
-        // Model lokalny i tak by tu nie zadziałał – w szkicu od razu model online (zapis dopiero po OK).
-        if !s.ai_model.is_online() {
-            s.ai_model = AiModel::Rmbg30Fal;
-        }
+    }
+    // Model, który tu nie zadziała (lokalny bez ONNX Runtime, RMBG-2.0 na telefonie) – w szkicu od razu inny
+    // (zapis dopiero po OK): lokalny RMBG-1.4, a bez modeli lokalnych – online.
+    if !crate::ai::model_available(s.ai_model) {
+        s.ai_model = if crate::ai::model_available(AiModel::Rmbg14) { AiModel::Rmbg14 } else { AiModel::Rmbg30Fal };
     }
     ui.add_space(6.0);
     egui::Grid::new("prefs_ai").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
@@ -880,7 +883,7 @@ fn ai_page(ui: &mut Ui, s: &mut Settings, download: Option<&DownloadView>, resul
                     .width(220.0)
                     .selected_text(s.ai_model.label())
                     .show_ui(ui, |ui| {
-                        for m in AiModel::ALL.into_iter().filter(|m| m.is_online() || crate::ai::AVAILABLE) {
+                        for m in AiModel::ALL.into_iter().filter(|m| crate::ai::model_available(*m)) {
                             ui.selectable_value(&mut s.ai_model, m, m.label());
                         }
                     });
@@ -894,6 +897,9 @@ fn ai_page(ui: &mut Ui, s: &mut Settings, download: Option<&DownloadView>, resul
         row(ui, t!("Wymagania"), |ui| {
             let (weights, run) = crate::ai::memory_need_gb(s.ai_model);
             let (text, color) = match s.ai_model {
+                AiModel::Rmbg14 if cfg!(target_os = "android") => {
+                    (t!("ok. {gb} GB RAM · kilka sekund na zdjęcie", gb = format!("{:.0}", weights + run)), pal.text_dim)
+                }
                 AiModel::Rmbg14 => (t!("ok. {gb} GB RAM · ok. 1 s na zdjęcie", gb = format!("{:.0}", weights + run)), pal.text_dim),
                 AiModel::Rmbg20 => (
                     t!("ok. {gb} GB wolnej pamięci RAM · 15–20 s na zdjęcie (procesor)", gb = format!("{:.0}", (weights + run).ceil())),
@@ -965,6 +971,10 @@ fn ai_page(ui: &mut Ui, s: &mut Settings, download: Option<&DownloadView>, resul
                 });
             });
         });
+        // Token jest tylko dla RMBG-2.0 – bez tego modelu (Android) pole by myliło.
+        if !crate::ai::model_available(AiModel::Rmbg20) {
+            return;
+        }
         row(ui, t!("Token Hugging Face"), |ui| {
             ui.vertical(|ui| {
                 ui.add(

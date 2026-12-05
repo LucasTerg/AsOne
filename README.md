@@ -164,7 +164,8 @@ znika z panelu i z menu zdjęcia):
 - **LaMa** – retusz lokalnie, bez opłat: zaznacz kurz, rysę, napis albo metkę narzędziem M i kliknij
   „Usuń obiekt (LaMa)” (też pod prawym przyciskiem). Model Big-LaMa w ONNX (Apache-2.0, ok. 208 MB,
   [Carve/LaMa-ONNX](https://huggingface.co/Carve/LaMa-ONNX)) – Ustawienia › Preferencje › **Retusz
-  (LaMa)**: opis, plik modelu, „Pobierz model”, „Używam retuszu LaMa”. Działa na Linux, Windows, macOS.
+  (LaMa)**: opis, plik modelu, „Pobierz model”, „Używam retuszu LaMa”. Działa na Linux, Windows, macOS
+  i Androidzie.
 - **waifu2x** – powiększanie 2× / 4× lokalnie, bez opłat: ostre krawędzie bez jasnych obwódek,
   usuwanie artefaktów JPEG; rodzaj (zdjęcie / grafika) i odszumianie w zakładce. Model swin_unet z
   projektu [nunif](https://github.com/nagadomi/nunif) autora waifu2x – wariant (ok. 20 MB) pobiera się
@@ -249,7 +250,7 @@ Funkcja `nasm` włącza wstawki SIMD (szybsza kompresja), jeśli `nasm` jest zai
 | **FreeBSD** | jak Linux | Vulkan (Mesa), X11/Wayland. |
 | **Windows** (x86_64, ARM64) | jak wyżej (MSVC) | DirectX 12 / Vulkan; ARM64 = laptopy ze Snapdragonem. |
 | **macOS** (Apple Silicon, Intel) | jak wyżej (Xcode CLT) | Metal. |
-| **Android** | `android/` (Gradle, powłoka Kotlin na GameActivity) + `libasone_app.so` z `cargo ndk`; lokalnie `packaging/android/build-local.sh` (Podman) | Zdjęcia z systemowego okna wyboru (Galeria, Pliki), zapis do Galerii (`Pictures/AsOne`), nazwa przez okno z klawiaturą systemową, „Wklej” ze schowka; interfejs omija zegar, pasek gestów i wycięcie aparatu. Usuwanie tła AI – niedostępne. |
+| **Android** | `android/` (Gradle, powłoka Kotlin na GameActivity) + `libasone_app.so` z `cargo ndk`; lokalnie `packaging/android/build-local.sh` (Podman) | Zdjęcia z systemowego okna wyboru (Galeria, Pliki), zapis do Galerii (`Pictures/AsOne`), nazwa przez okno z klawiaturą systemową, „Wklej” ze schowka; interfejs omija zegar, pasek gestów i wycięcie aparatu. Modele AI lokalnie, na procesorze: RMBG-1.4, LaMa, waifu2x (RMBG-2.0 – za duży na telefon); RMBG-3.0 (fal.ai) i edycja przez Replicate – online. |
 | **Przeglądarka (wasm)** | `cd apps/asone && trunk serve --release` | WebGPU lub WebGL2. Pliki wrzuca się przeciąganiem / przyciskiem, wyniki trafiają do „Pobranych”. Kompresja: `jpeg-encoder` (MozJPEG to kod C). |
 | **ChromeOS** | wersja **Linux** w „Środowisku programistycznym Linux” (Crostini) albo wersja przeglądarkowa | Osobny build nie jest potrzebny. W Crostini działa pełna wersja (D&D, foldery); bez akceleracji Vulkan `wgpu` przełącza się na OpenGL. Na Chromebookach ARM – target `aarch64-unknown-linux-gnu`. APK z Androida też zadziała, ale wersja Linux jest wygodniejsza. |
 
@@ -335,6 +336,12 @@ dla RMBG, LaMa i waifu2x; przy błędzie sterownika albo braku pamięci program 
   `packaging/linux/webgpu-ep.sh target/release` albo `ASONE_WEBGPU_EP=/ścieżka/do/wtyczki.so`.
   Dawn pozwala na 16 buforów w shaderze, więc węzły `Split` z 16 i więcej wyjściami (w RMBG-2.0: 50)
   program wykrywa w pliku modelu i liczy na CPU, resztę na GPU.
+- **Android** – tylko procesor. ONNX Runtime z oficjalnej paczki
+  [onnxruntime-android](https://central.sonatype.com/artifact/com.microsoft.onnxruntime/onnxruntime-android)
+  (Microsoft, MIT): do APK trafia sama `libonnxruntime.so` (`packaging/android/onnxruntime.sh`), bez
+  części Javy z telemetrią; telemetria jest też wyłączona w kodzie. Na Pixelu 9 Pro akceleratory nie
+  pomagały: NNAPI (TPU) nie przyjmuje modeli fp32, a WebGPU (GPU Mali) i XNNPACK liczyły wolniej od
+  procesora. Modele leżą w prywatnym katalogu aplikacji wyłączonym z kopii zapasowej (`no_backup/models`).
 
 Pomiar (Steam Machine: Radeon RDNA3 / Navi 33, 12 wątków CPU; wyniki zgodne z CPU – maski RMBG
 co do bajtu, LaMa i waifu2x z różnicą najwyżej 1/255):
@@ -354,11 +361,15 @@ do użytku niekomercyjnego; do zastosowań komercyjnych – umowa z BRIA albo RM
 |---|---|---|---|
 | Linux, Windows, macOS | tak | tak | tak |
 | FreeBSD | nie (brak ONNX Runtime) | tak | tak |
-| Android | nie | tak (klucz i polecenie w oknie systemowym) | tak |
+| Android | RMBG-1.4 tak (procesor), 2.0 nie | tak (klucz i polecenie w oknie systemowym) | tak |
 | Przeglądarka | nie | tak (klucz zostaje w przeglądarce) | nie – Replicate blokuje zapytania ze stron WWW |
 Test na prawdziwym modelu: `cargo test -p asone rmbg14 -- --ignored`; pomiar pamięci:
 `ASONE_RMBG_MODEL=…/rmbg-2.0.onnx ASONE_RMBG_KIND=20 cargo test -p asone --release rmbg_pamiec -- --ignored --nocapture`.
 Te same testy na GPU: `ASONE_GPU=1` (na Linuksie z `ASONE_WEBGPU_EP=…/libonnxruntime_providers_webgpu.so`).
+Na telefonie (Android, przez `adb`): plik testów z `cargo ndk -t arm64-v8a test --release -p asone --lib --no-run`,
+`libonnxruntime.so` z `packaging/android/onnxruntime.sh`, model i zdjęcie wgrane przez `adb push` do
+`/data/local/tmp/…`, a w `adb shell`: `ORT_DYLIB_PATH=…/libonnxruntime.so ASONE_SAMPLE=…/zdjęcie.jpg
+ASONE_RMBG14=…/rmbg-1.4.onnx ./asone_app-… --ignored rmbg14 --nocapture` (LaMa: `ASONE_LAMA=…`, `lama_na_zywo`).
 
 ## Ograniczenia
 
