@@ -11,7 +11,7 @@
 # tymczasowym i nigdy nie trafia na gh-pages. Zmienne opcjonalne:
 #   WEB_DIR    zbudowana wersja web (trunk build) → app/; bez niej app/ zostaje bez zmian
 #   REPO_URL   (domyślnie https://<domena z packaging/pages/CNAME>/fdroid/repo)
-#   KEEP_APKS  ile najnowszych wersji APK zostaje w repozytorium F-Droid (domyślnie 3)
+#   KEEP_APKS  ile najnowszych wersji APK zostaje w repozytorium F-Droid (domyślnie 4)
 #   NO_PUSH=1  (bez publikacji – do testów; wynik zostaje w $SITE)
 #   FORCE_CNAME=1  nowa domena bez sprawdzania DNS (gdy lokalny resolver pamięta jeszcze jej brak)
 # Bez plików APK tylko odświeża indeks i stronę.
@@ -104,10 +104,17 @@ done
 (cd "$WORK" && fdroid update --rename-apks --use-date-from-apk --pretty)
 
 # Tylko KEEP_APKS najnowszych wersji (po versionCode z nazw plików nadanych przez --rename-apks);
-# starsze APK i ich ikony wypadają, indeks liczony ponownie.
-KEEP_APKS="${KEEP_APKS:-3}"
-mapfile -t PRUNED < <(find "$WORK/repo" -maxdepth 1 -name '*_*.apk' -printf '%f\n' \
-  | sed -n 's/.*_\([0-9][0-9]*\)\.apk$/\1/p' | sort -un | head -n -"$KEEP_APKS")
+# starsze APK i ich ikony wypadają, indeks liczony ponownie. Od 0.1.35 każda wersja ma osobny APK na
+# architekturę (versionCode = podstawa × 10 + ABI), więc liczymy wersje (podstawy), nie pliki.
+KEEP_APKS="${KEEP_APKS:-4}"
+vc_base() { if [ "$1" -ge 100000000 ]; then echo $(($1 / 10)); else echo "$1"; fi; }
+mapfile -t CODES < <(find "$WORK/repo" -maxdepth 1 -name '*_*.apk' -printf '%f\n' \
+  | sed -n 's/.*_\([0-9][0-9]*\)\.apk$/\1/p' | sort -un)
+KEEP_BASES="$(for vc in "${CODES[@]}"; do vc_base "$vc"; done | sort -un | tail -n "$KEEP_APKS")"
+PRUNED=()
+for vc in "${CODES[@]}"; do
+  grep -qx "$(vc_base "$vc")" <<<"$KEEP_BASES" || PRUNED+=("$vc")
+done
 if [ "${#PRUNED[@]}" -gt 0 ]; then
   for vc in "${PRUNED[@]}"; do
     find "$WORK/repo" \( -name "*_$vc.apk*" -o -name "*.$vc.png" \) -delete
@@ -167,7 +174,8 @@ linux-x86_64 x86_64.AppImage Linux~–~AppImage~(x86_64)
 linux-aarch64 aarch64.AppImage Linux~–~AppImage~(ARM64)
 flatpak-x86_64 x86_64.flatpak Linux~–~Flatpak~(x86_64)
 flatpak-aarch64 aarch64.flatpak Linux~–~Flatpak~(ARM64)
-android android.apk Android~(APK)
+android android-arm64.apk Android~(APK,~ARM64)
+android-x86_64 android-x86_64.apk Android~(APK,~x86_64)
 freebsd freebsd-x86_64.tar.gz FreeBSD~(x86_64)
 LIST
 

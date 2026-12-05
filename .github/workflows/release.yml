@@ -357,7 +357,9 @@ jobs:
           gradle || { echo "::warning title=Gradle::błąd pobierania zależności – druga próba"; sleep 60; gradle --refresh-dependencies; }
           V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
           mkdir -p dist
-          cp android/app/build/outputs/apk/release/app-release.apk "dist/AsOne-$V-android.apk"
+          # Osobny APK na architekturę: arm64 (telefony, tablety), x86_64 (emulatory, Chromebooki).
+          cp android/app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist/AsOne-$V-android-arm64.apk"
+          cp android/app/build/outputs/apk/release/app-x86_64-release.apk "dist/AsOne-$V-android-x86_64.apk"
       - name: Końcówka logu (przy błędzie)
         if: failure()
         shell: bash
@@ -459,7 +461,7 @@ jobs:
             | Windows x86_64 / ARM64 | `.zip` – rozpakuj i uruchom `asone.exe` |
             | macOS Apple Silicon / Intel | `.zip` z `AsOne.app` |
             | FreeBSD x86_64 | `.tar.gz` (usuwanie tła tylko online – RMBG-3.0 przez fal.ai; edycja AI przez Replicate) |
-            | Android (arm64, x86_64) | `-android.apk` – wybór zdjęć z Galerii, zapis do Galerii (Pictures/AsOne); aktualizacje także z repozytorium F-Droid: https://asone.lmk.one/ |
+            | Android | `-android-arm64.apk` (telefony, tablety), `-android-x86_64.apk` (emulatory, Chromebooki) – wybór zdjęć z Galerii, zapis do Galerii (Pictures/AsOne); aktualizacje także z repozytorium F-Droid: https://asone.lmk.one/ |
             | Przeglądarka | online: https://asone.lmk.one/app/ albo `-web.zip` – pliki do wrzucenia na serwer WWW (WebGPU / WebGL2; nie działa otwarte prosto z dysku) |
 
             Programy nie są podpisane certyfikatami Microsoft ani Apple:
@@ -467,13 +469,13 @@ jobs:
             * macOS: po pierwszej próbie Ustawienia systemowe › Prywatność i ochrona › „Otwórz mimo to” (albo `xattr -dr com.apple.quarantine AsOne.app`). Wymagany macOS 13 (Intel) lub 13.4 (Apple Silicon) albo nowszy.
 
             Modele usuwania tła (BRIA RMBG) pobiera się w programie: Ustawienia › Preferencje › Usuwanie tła (AI).
-            `SHA256SUMS.txt` – sumy kontrolne plików. Na GitHubie zostają 3 najnowsze wydania; kod każdej wersji – w tagach.
-      # Porządek: zostają 3 najnowsze wydania (z plikami); starsze są usuwane, tagi i kod zostają.
-      # Tylko gdy to wydanie jest wśród 3 najnowszych (ponowne wydanie starszej wersji niczego nie usuwa).
-      - name: Starsze wydania (zostają 3 najnowsze)
+            `SHA256SUMS.txt` – sumy kontrolne plików. Na GitHubie zostają 4 najnowsze wydania; kod każdej wersji – w tagach.
+      # Porządek: zostają 4 najnowsze wydania (z plikami); starsze są usuwane, tagi i kod zostają.
+      # Tylko gdy to wydanie jest wśród 4 najnowszych (ponowne wydanie starszej wersji niczego nie usuwa).
+      - name: Starsze wydania (zostają 4 najnowsze)
         env:
           GH_TOKEN: ${{ github.token }}
-          KEEP: 3
+          KEEP: 4
           CURRENT: ${{ inputs.tag || github.ref_name }}
         run: |
           tags="$(gh release list -R "$GITHUB_REPOSITORY" --limit 200 --exclude-drafts --json tagName --jq '.[].tagName' \

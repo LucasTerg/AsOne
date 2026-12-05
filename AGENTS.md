@@ -21,6 +21,21 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 - Commity bez stopki albo z błędną poprawia się wpisem w `ai-coauthors.txt`
   (`<początek hasha>  <Firma> | <Model>`); taki wpis ma pierwszeństwo przed stopką.
 
+## Telemetria – zawsze wyłączona
+
+AsOne nie zbiera i nie wysyła żadnej telemetrii. Każdy cudzy składnik dodawany do programu
+(biblioteka, środowisko uruchomieniowe, wtyczka, SDK, usługa) musi mieć telemetrię, analitykę
+i automatyczne raporty błędów **jawnie wyłączone w kodzie** – także wtedy, gdy domyślna wersja
+wydaje się jej nie mieć (inny build tej samej biblioteki może ją włączać), np.:
+
+```rust
+ort::init().with_name("asone").with_telemetry(false).build()   // ONNX Runtime
+```
+
+Jeśli składnika nie da się tak skonfigurować, opisz to w PR – decyduje opiekun projektu.
+Połączenia z siecią tylko na wyraźne polecenie użytkownika (pobranie modelu, usługa online,
+sprawdzenie aktualizacji z wyłącznikiem w Preferencjach).
+
 ## Pull requesty
 
 - Każdy PR przechodzi automatyczną kontrolę (`.github/workflows/pr.yml`: testy, clippy, WASM,

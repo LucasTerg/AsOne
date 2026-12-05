@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # APK AsOne lokalnie, w kontenerach Podman: cargo ndk → android/app/src/main/jniLibs, ONNX Runtime
-# (packaging/android/onnxruntime.sh: curl, python3), potem Gradle → dist/AsOne-<wersja>-android.apk.
+# (packaging/android/onnxruntime.sh: curl, python3), potem Gradle → dist/AsOne-<wersja>-android-arm64.apk
+# i dist/AsOne-<wersja>-android-x86_64.apk.
 #
 #   packaging/android/build-local.sh
 #
@@ -62,7 +63,9 @@ podman run --rm \
 
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)"
 mkdir -p "$ROOT/dist"
-OUT="$ROOT/dist/AsOne-$VERSION-android.apk"
-cp "$ROOT/android/app/build/outputs/apk/release/app-release.apk" "$OUT"
+for abi in arm64-v8a:arm64 x86_64:x86_64; do
+  cp "$ROOT/android/app/build/outputs/apk/release/app-${abi%%:*}-release.apk" "$ROOT/dist/AsOne-$VERSION-android-${abi##*:}.apk"
+done
+OUT="$ROOT/dist/AsOne-$VERSION-android-arm64.apk"
 echo "zapisano $OUT"
 echo "instalacja przez USB: adb install -r $OUT"

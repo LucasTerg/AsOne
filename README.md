@@ -17,7 +17,7 @@ Najnowsza wersja – wybierz swój system:
 | **Windows** | [x86_64 (64-bit)](https://asone.lmk.one/pobierz/windows-x86_64/) · [ARM64](https://asone.lmk.one/pobierz/windows-arm64/) – rozpakuj i uruchom `asone.exe` |
 | **macOS** | [Apple Silicon (M1 i nowsze)](https://asone.lmk.one/pobierz/macos-arm64/) · [Intel](https://asone.lmk.one/pobierz/macos-x86_64/) |
 | **Linux** | [AppImage x86_64](https://asone.lmk.one/pobierz/linux-x86_64/) · [AppImage ARM64](https://asone.lmk.one/pobierz/linux-aarch64/) · [Flatpak x86_64](https://asone.lmk.one/pobierz/flatpak-x86_64/) · [Flatpak ARM64](https://asone.lmk.one/pobierz/flatpak-aarch64/) |
-| **Android** | [APK](https://asone.lmk.one/pobierz/android/) · [repozytorium F-Droid](https://asone.lmk.one/) |
+| **Android** | [APK](https://asone.lmk.one/pobierz/android/) (telefony, tablety) · [APK x86_64](https://asone.lmk.one/pobierz/android-x86_64/) (emulatory, Chromebooki) · [repozytorium F-Droid](https://asone.lmk.one/) |
 | **FreeBSD** | [x86_64 (tar.gz)](https://asone.lmk.one/pobierz/freebsd/) |
 | **Przeglądarka** | [asone.lmk.one/app](https://asone.lmk.one/app/) – bez instalacji |
 
@@ -74,7 +74,7 @@ się nie zainstalują). Bez F-Droid: [Obtainium](https://github.com/ImranR98/Obt
 tego repozytorium pobiera APK prosto z Releases.
 
 APK lokalnie (Podman, Android SDK/NDK, Java 17+; ustawienia w nagłówku skryptu):
-`packaging/android/build-local.sh` → `dist/AsOne-<wersja>-android.apk`, instalacja `adb install -r …`.
+`packaging/android/build-local.sh` → `dist/AsOne-<wersja>-android-arm64.apk` (i `-x86_64.apk`), instalacja `adb install -r …`.
 
 ## Struktura
 

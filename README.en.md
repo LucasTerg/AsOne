@@ -19,7 +19,7 @@ Latest version – pick your system:
 | **Windows** | [x86_64 (64-bit)](https://asone.lmk.one/pobierz/windows-x86_64/) · [ARM64](https://asone.lmk.one/pobierz/windows-arm64/) – unzip and run `asone.exe` |
 | **macOS** | [Apple Silicon (M1 and later)](https://asone.lmk.one/pobierz/macos-arm64/) · [Intel](https://asone.lmk.one/pobierz/macos-x86_64/) |
 | **Linux** | [AppImage x86_64](https://asone.lmk.one/pobierz/linux-x86_64/) · [AppImage ARM64](https://asone.lmk.one/pobierz/linux-aarch64/) · [Flatpak x86_64](https://asone.lmk.one/pobierz/flatpak-x86_64/) · [Flatpak ARM64](https://asone.lmk.one/pobierz/flatpak-aarch64/) |
-| **Android** | [APK](https://asone.lmk.one/pobierz/android/) · [F-Droid repository](https://asone.lmk.one/) |
+| **Android** | [APK](https://asone.lmk.one/pobierz/android/) (phones, tablets) · [APK x86_64](https://asone.lmk.one/pobierz/android-x86_64/) (emulators, Chromebooks) · [F-Droid repository](https://asone.lmk.one/) |
 | **FreeBSD** | [x86_64 (tar.gz)](https://asone.lmk.one/pobierz/freebsd/) |
 | **Browser** | [asone.lmk.one/app](https://asone.lmk.one/app/) – no installation |
 

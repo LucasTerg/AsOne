@@ -97,7 +97,8 @@ white background, file names, metadata-free progressive JPEG.</span></p>
   <a class="button" data-os="linux-x86_64" href="https://github.com/LucasTerg/AsOne/releases/download/v@VERSION@/AsOne-@VERSION@-x86_64.AppImage">Linux · AppImage (x86_64)</a>
   <a class="button" data-os="linux-aarch64" href="https://github.com/LucasTerg/AsOne/releases/download/v@VERSION@/AsOne-@VERSION@-aarch64.AppImage">Linux · AppImage (ARM64)</a>
   <a class="button" href="https://github.com/LucasTerg/AsOne/releases/download/v@VERSION@/AsOne-@VERSION@-x86_64.flatpak">Linux · Flatpak (x86_64)</a>
-  <a class="button" data-os="android" href="https://github.com/LucasTerg/AsOne/releases/download/v@VERSION@/AsOne-@VERSION@-android.apk">Android (APK)</a>
+  <a class="button" data-os="android" href="https://github.com/LucasTerg/AsOne/releases/download/v@VERSION@/AsOne-@VERSION@-android-arm64.apk">Android (APK)</a>
+  <a class="button" href="https://github.com/LucasTerg/AsOne/releases/download/v@VERSION@/AsOne-@VERSION@-android-x86_64.apk">Android (APK, x86_64)</a>
   <a class="button" data-os="freebsd" href="https://github.com/LucasTerg/AsOne/releases/download/v@VERSION@/AsOne-@VERSION@-freebsd-x86_64.tar.gz">FreeBSD (x86_64)</a>
   <a class="button" data-os="web" href="app/"><span class="pl">Przeglądarka (bez instalacji)</span><span class="en">Browser (no installation)</span></a>
 </div>
