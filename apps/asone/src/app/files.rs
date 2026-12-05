@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use asone_core::archive::{PdfPage, images_to_pdf, zip_files};
 use asone_core::autocrop::{DEFAULT_THRESHOLD, content_bbox};
 use asone_core::imageio::fit_within;
-use asone_core::naming::{build_archive_stem, build_filename_with};
+use asone_core::naming::build_archive_stem;
 use egui_dock::{Node, NodeIndex, NodePath, Split, SurfaceIndex};
 
 use super::{AsOneApp, ExportJob, OpsMsg};
@@ -575,7 +575,7 @@ impl AsOneApp {
                 #[cfg(target_arch = "wasm32")]
                 let _ = g;
                 Some(ExportItem {
-                    file_name: build_filename_with(&self.base_name, start + i, doc.version, format.ext(), &naming),
+                    file_name: self.settings.output_file_name(&self.base_name, start + i, doc.version, &naming),
                     edits: doc.edits.clone(),
                     overlay: doc.overlay_image.clone().filter(|_| doc.edits.overlay.is_some()),
                     #[cfg(not(target_arch = "wasm32"))]

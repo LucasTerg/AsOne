@@ -892,6 +892,12 @@ impl Settings {
         }
     }
 
+    /// Nazwa pliku zdjęcia nr `index` z „Zapisz z zakładek” – z rozszerzeniem wybranego formatu (JPG / PNG / WebP).
+    /// Jedna dla zakładek, podglądów nazw i zapisu, żeby wszędzie było to samo rozszerzenie.
+    pub fn output_file_name(&self, raw: &str, index: usize, version: Option<u8>, naming: &NamingOptions) -> String {
+        asone_core::naming::build_filename_with(raw, index, version, self.export_format.to_core().ext(), naming)
+    }
+
     /// Czy wolno zapisać / zmienić nazwy dla podanej nazwy bazowej (`allow_empty_name` znosi wymóg).
     pub fn has_effective_name(&self, raw: &str) -> bool {
         self.allow_empty_name || !slugify(raw).is_empty()
@@ -1174,5 +1180,19 @@ mod tests {
             .map(|(k, v)| (k.trim_matches('"').to_string(), v.parse().unwrap()))
             .collect();
         Settings::deserialize(serde::de::value::MapDeserializer::<_, serde::de::value::Error>::new(map.into_iter())).unwrap()
+    }
+
+    #[test]
+    fn nazwa_pliku_z_rozszerzeniem_wybranego_formatu() {
+        // Zakładki, podglądy nazw i zapis biorą nazwę z tej samej funkcji – z rozszerzeniem wybranego formatu.
+        let mut s = Settings::default();
+        let naming = NamingOptions::default();
+        assert_eq!(s.output_file_name("Buty", 1, None, &naming), "Buty-1.jpg");
+        for (format, ext) in [(ExportFormat::Png, ".png"), (ExportFormat::WebP, ".webp"), (ExportFormat::Jpeg, ".jpg")] {
+            s.export_format = format;
+            for name in [s.output_file_name("Buty", 1, None, &naming), s.output_file_name("", 2, Some(2), &naming)] {
+                assert!(name.ends_with(ext) && name.matches('.').count() == 1, "{name}");
+            }
+        }
     }
 }

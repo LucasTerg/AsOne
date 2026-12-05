@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use asone_core::naming::{NamingOptions, build_filename_with};
+use asone_core::naming::NamingOptions;
 use crossbeam_channel::{Receiver, Sender};
 use egui::{Key, Ui};
 use egui_dock::{DockArea, DockState};
@@ -517,7 +517,7 @@ impl AsOneApp {
             .enumerate()
             .map(|(i, id)| {
                 let version = self.docs.get(id).and_then(|d| d.version);
-                (*id, (start + i, has_name.then(|| build_filename_with(&self.base_name, start + i, version, "jpg", &naming))))
+                (*id, (start + i, has_name.then(|| self.settings.output_file_name(&self.base_name, start + i, version, &naming))))
             })
             .collect()
     }
