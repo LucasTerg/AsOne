@@ -228,15 +228,19 @@ fn download(url: &str, variant: Variant, dest: &Path) -> Result<(), String> {
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
+    crate::mirror::remove_stale_parts(dest);
     let bytes = match get(url) {
         Ok(bytes) => bytes,
         Err(e) => crate::mirror::source(&format!("waifu2x/{}", variant.file_name()))
             .and_then(|(mirror_url, sum)| get(&mirror_url).ok().filter(|b| crate::mirror::sha256_hex(b) == sum))
             .ok_or_else(|| t!("waifu2x: pobieranie modelu ({e})", e = e))?,
     };
-    let part = dest.with_extension("onnx.part");
-    std::fs::write(&part, &bytes).map_err(|e| t!("Zapis: {e}", e = e))?;
-    std::fs::rename(&part, dest).map_err(|e| t!("Zapis: {e}", e = e))
+    let part = crate::mirror::part_path(dest);
+    let saved = std::fs::write(&part, &bytes).and_then(|()| std::fs::rename(&part, dest));
+    if saved.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    saved.map_err(|e| t!("Zapis: {e}", e = e))
 }
 
 #[cfg(target_arch = "wasm32")]

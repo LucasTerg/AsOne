@@ -661,7 +661,10 @@ pub fn download_model(model: crate::settings::ModelFile, dest: PathBuf, token: S
             let _ = tx.send(m);
             ctx.request_repaint();
         };
-        match fetch_model(model, model.download_url(), &dest, &token, &send) {
+        crate::mirror::remove_stale_parts(&dest);
+        let result = fetch_model(model, model.download_url(), &dest, &token, &send);
+        crate::mirror::remove_stale_parts(&dest);
+        match result {
             Ok(()) => send(DownloadMsg::Done(dest)),
             Err(e) => send(DownloadMsg::Failed(e)),
         }
@@ -682,22 +685,25 @@ fn fetch_model(
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let part = dest.with_extension("onnx.part");
+    let part = crate::mirror::part_path(dest);
+    let finish = || {
+        let saved = std::fs::rename(&part, dest);
+        if saved.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        saved.map_err(|e| t!("Zapis: {e}", e = e))
+    };
     let token = token.trim();
     let auth = (model.needs_token() && !token.is_empty()).then(|| format!("Bearer {token}"));
     let err = match fetch(url, auth.as_deref(), &part, send) {
-        Ok(_) => return std::fs::rename(&part, dest).map_err(|e| t!("Zapis: {e}", e = e)),
+        Ok(_) => return finish(),
         Err(e) => e,
     };
-    // Błąd odpowiedzi serwera – pliku `.part` ta próba nie otworzyła (może go pisać inna kopia programu).
-    if !matches!(err, FetchError::Http(_)) {
-        let _ = std::fs::remove_file(&part);
-    }
+    let _ = std::fs::remove_file(&part);
     if !matches!(err, FetchError::Local(_)) && let Some((mirror_url, sum)) = crate::mirror::source(model.file_name()) {
         send(DownloadMsg::Progress { done: 0, total: None });
         match fetch(&mirror_url, None, &part, send) {
-            Ok(got) if got == sum => return std::fs::rename(&part, dest).map_err(|e| t!("Zapis: {e}", e = e)),
-            Err(FetchError::Http(_)) => {}
+            Ok(got) if got == sum => return finish(),
             _ => {
                 let _ = std::fs::remove_file(&part);
             }
@@ -797,7 +803,8 @@ mod tests {
         let dest = dir.join("rmbg-2.0.onnx");
         fetch_model(model, model.download_url(), &dest, "", &|_| {}).unwrap();
         // Sumę sprawdza już `fetch_model` (bez zgodnej plik nie trafia na miejsce) – bez wczytywania 1 GB do pamięci.
-        assert!(dest.is_file() && !dest.with_extension("onnx.part").exists());
+        assert!(dest.is_file());
+        assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".part")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
