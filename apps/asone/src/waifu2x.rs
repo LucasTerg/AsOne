@@ -218,7 +218,7 @@ fn ensure_model(variant: Variant) -> Result<PathBuf, String> {
 }
 
 /// Pobiera model z `url`, a gdy się nie uda – po cichu z zapasowego serwera ([`crate::mirror`], tylko z właściwą
-/// sumą SHA-256; jest tam część wariantów). Błąd, jeśli się pojawi, jest zawsze błędem oryginału.
+/// sumą SHA-256). Błąd, jeśli się pojawi, jest zawsze błędem oryginału.
 #[cfg(not(target_arch = "wasm32"))]
 fn download(url: &str, variant: Variant, dest: &Path) -> Result<(), String> {
     fn get(url: &str) -> Result<Vec<u8>, ureq::Error> {
@@ -320,22 +320,19 @@ mod tests {
         assert!(edge_weight(479, 480, 32.0, false, true) < 0.05);
     }
 
-    /// Zapasowy serwer: oryginał nie odpowiada → wariant z kopii, z właściwą sumą (pobiera ok. 20 MB).
+    /// Zapasowy serwer: oryginał nie odpowiada → warianty z kopii, z właściwą sumą (pobiera ok. 40 MB).
     /// `ASONE_MODEL_MIRROR=<adres> <plik testów> --ignored kopia_waifu2x_na_zywo`.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     #[ignore = "pobiera model z zapasowego serwera (ASONE_MODEL_MIRROR)"]
     fn kopia_waifu2x_na_zywo() {
         let dir = std::env::temp_dir().join(format!("asone-kopia-w2x-{}", std::process::id()));
-        let v = Variant { style: Style::Photo, noise: Some(1), scale: 2 };
-        let dest = dir.join(v.file_name());
-        download("http://127.0.0.1:9/brak.onnx", v, &dest).unwrap();
-        let (_, sum) = crate::mirror::source(&format!("waifu2x/{}", v.file_name())).unwrap();
-        assert_eq!(crate::mirror::sha256_hex(&std::fs::read(&dest).unwrap()), sum);
-        // Wariantu, którego na kopii nie ma, nie da się pobrać – błąd oryginału, bez wzmianki o kopii.
-        let v = Variant { style: Style::Art, noise: None, scale: 4 };
-        let err = download("http://127.0.0.1:9/brak.onnx", v, &dir.join(v.file_name())).unwrap_err();
-        assert!(err.contains("127.0.0.1") || err.to_lowercase().contains("connect"), "{err}");
+        for v in [Variant { style: Style::Photo, noise: Some(1), scale: 2 }, Variant { style: Style::Art, noise: None, scale: 4 }] {
+            let dest = dir.join(v.file_name());
+            download("http://127.0.0.1:9/brak.onnx", v, &dest).unwrap();
+            let (_, sum) = crate::mirror::source(&format!("waifu2x/{}", v.file_name())).unwrap();
+            assert_eq!(crate::mirror::sha256_hex(&std::fs::read(&dest).unwrap()), sum);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

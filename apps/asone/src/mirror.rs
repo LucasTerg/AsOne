@@ -15,14 +15,31 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 
 /// Pliki na kopii (ścieżka względem adresu bazowego) i ich SHA-256 – takie same jak oryginały
-/// (RMBG-1.4 i LaMa zgodne z sumami podawanymi przez Hugging Face).
+/// (RMBG-1.4 i LaMa zgodne z sumami podawanymi przez Hugging Face); waifu2x – wszystkie warianty do wyboru.
 const FILES: &[(&str, &str)] = &[
     ("rmbg-1.4.onnx", "8cafcf770b06757c4eaced21b1a88e57fd2b66de01b8045f35f01535ba742e0f"),
     ("rmbg-2.0.onnx", "5b486f08200f513f460da46dd701db5fbb47d79b4be4b708a19444bcd4e79958"),
     ("lama-fp32.onnx", "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6"),
+    ("waifu2x/waifu2x-swin_unet-art-noise0_scale2x.onnx", "186ac669573c326f07b74fe33c904e0f7e002f0f8bbc5b7d04971f1312536f56"),
+    ("waifu2x/waifu2x-swin_unet-art-noise0_scale4x.onnx", "939d6c4cb5cf59debc52189748d9a4e59af6d39fec6d5eb9f83b55350feedd47"),
     ("waifu2x/waifu2x-swin_unet-art-noise1_scale2x.onnx", "ac5d366c5ca73c58c40a0ecd7199298521867c9d374a27d57a4bd67a241c4885"),
+    ("waifu2x/waifu2x-swin_unet-art-noise1_scale4x.onnx", "df680faf2fdf0d46927bd5ae6b89e774869fc4969569adc7874af19e11125c55"),
+    ("waifu2x/waifu2x-swin_unet-art-noise2_scale2x.onnx", "42b43952b196eeb6962cdfa7d6c585f20c21b87bfa007c8ed657a8cff3f6cd23"),
+    ("waifu2x/waifu2x-swin_unet-art-noise2_scale4x.onnx", "380ea6c7f907f3ddc54489e6b20effd4c8cbf2eff4ea5951e9028362372f04ad"),
+    ("waifu2x/waifu2x-swin_unet-art-noise3_scale2x.onnx", "e52d51c0361402d4b9fd5e01ad9f14650983f5996b2670485c5beed7985c22fd"),
+    ("waifu2x/waifu2x-swin_unet-art-noise3_scale4x.onnx", "ec057c6afeaf71c210732448e388911ccd098e8d74ab317254bf93ab48357350"),
+    ("waifu2x/waifu2x-swin_unet-art-scale2x.onnx", "f5de9edfbc4ef273c962502ccd949e6d4e3b2a93db2c2f9cba5c795d19554342"),
+    ("waifu2x/waifu2x-swin_unet-art-scale4x.onnx", "897e13e46c2637353abfdbddc52d77a29f26e3fe6d280edb380fc058a0f78f4f"),
+    ("waifu2x/waifu2x-swin_unet-photo-noise0_scale2x.onnx", "5612ca55805d28023fd527c1c5c5d96c1c837e9694ef12a2aa359e73039ca689"),
+    ("waifu2x/waifu2x-swin_unet-photo-noise0_scale4x.onnx", "a0b42f87f14831351dbd16cc187b14cd6f9a6448a9df7f4fb34eba656b1cc6b8"),
     ("waifu2x/waifu2x-swin_unet-photo-noise1_scale2x.onnx", "f8c818809730d47b5ffd41211071342f0f8985792c617188890cb46900644f95"),
+    ("waifu2x/waifu2x-swin_unet-photo-noise1_scale4x.onnx", "5d1149a2c7928f0dd7cac9b00a42e0740c5a083da55335156242a26a9231e6db"),
+    ("waifu2x/waifu2x-swin_unet-photo-noise2_scale2x.onnx", "c5e7b9933956d6095af5f7955fa3f239fb9d4878f73a66be1645da50661eefba"),
     ("waifu2x/waifu2x-swin_unet-photo-noise2_scale4x.onnx", "40d09d32385ca3c8ed486b0e74bab5b2d7c3eaf7e1772404695731140d6d2672"),
+    ("waifu2x/waifu2x-swin_unet-photo-noise3_scale2x.onnx", "4e2d891c63ad22d654aca5030b05cb4e2429398f096ab527833c3a6e5adb32e4"),
+    ("waifu2x/waifu2x-swin_unet-photo-noise3_scale4x.onnx", "7163317aaee06d281e9af4d0b234cf16c05a53915d77113b887a42c23cf9d7df"),
+    ("waifu2x/waifu2x-swin_unet-photo-scale2x.onnx", "22a4880e452c22abde0ffbce1c125b0ddb7bdc4565f9745729a9037b273812ff"),
+    ("waifu2x/waifu2x-swin_unet-photo-scale4x.onnx", "1fba74fffd33c014e3bbace651c400d8af73c619c16ddc81d1965919f1b916a7"),
 ];
 
 /// Adres bazowy kopii z czasu budowania (w testach także ze zmiennej środowiskowej – testy na żywo).
@@ -145,6 +162,17 @@ mod tests {
         assert!(FILES.iter().any(|(n, _)| *n == crate::settings::AiModel::Rmbg14.file_name()));
         assert!(FILES.iter().any(|(n, _)| *n == crate::settings::AiModel::Rmbg20.file_name()));
         assert!(FILES.iter().any(|(n, _)| *n == crate::settings::LAMA_FILE));
+        // Każdy wariant waifu2x do wyboru w Preferencjach (rodzaj × odszumianie × skala).
+        use crate::waifu2x::{NOISE_LEVELS, Style, Variant};
+        for style in Style::ALL {
+            for noise in NOISE_LEVELS {
+                for scale in [2, 4] {
+                    let name = format!("waifu2x/{}", Variant { style, noise, scale }.file_name());
+                    assert!(FILES.iter().any(|(n, _)| *n == name), "brak {name}");
+                }
+            }
+        }
+        assert_eq!(FILES.len(), 3 + 20);
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 
@@ -184,12 +212,17 @@ mod tests {
         let busy_path = dir.join(".rmbg-1.4.onnx.asone-3-0.part");
         let busy = create_part(&busy_path).unwrap();
         busy.set_modified(old).unwrap();
+        // Dysk bez blokad: `create_part` zostawia wtedy sam wiek pliku – część o blokadzie pomijana.
+        let locks = in_use(&busy_path);
         remove_stale_parts(&dest);
         assert!(!stale.exists() && !legacy.exists());
-        assert!(fresh.exists() && other.exists() && model.exists() && busy_path.exists());
-        // Po zamknięciu (albo końcu procesu) blokada znika i plik jest sprzątany.
-        drop(busy);
-        remove_stale_parts(&dest);
+        assert!(fresh.exists() && other.exists() && model.exists());
+        if locks {
+            assert!(busy_path.exists());
+            // Po zamknięciu (albo końcu procesu) blokada znika i plik jest sprzątany.
+            drop(busy);
+            remove_stale_parts(&dest);
+        }
         assert!(!busy_path.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

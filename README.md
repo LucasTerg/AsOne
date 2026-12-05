@@ -315,7 +315,7 @@ Ustawienia › Preferencje › **Usuwanie tła (AI)**: wybór modelu, ścieżka 
 | BRIA RMBG-3.0 online | – (serwer [fal.ai `bria/rmbg-3`](https://fal.ai/models/bria/rmbg-3)) | klucz API fal.ai i kredyty: płatne za zdjęcie (0,018 USD wg cennika z 20.11.2026); **do zastosowań komercyjnych** | – · kilka–kilkanaście s |
 
 Gdy oryginalne źródło (Hugging Face, unlimited.waifu2x.net) nie odda pliku, wydania z GitHuba pobierają
-modele RMBG, LaMa i część wariantów waifu2x z zapasowego serwera – tylko z sumą SHA-256 zgodną z
+modele RMBG, LaMa i waifu2x z zapasowego serwera – tylko z sumą SHA-256 zgodną z
 oryginałem (`apps/asone/src/mirror.rs`). Adres kopii jest podawany przy budowaniu (`ASONE_MODEL_MIRROR`,
 sekret w GitHub Actions).
 
