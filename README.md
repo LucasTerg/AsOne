@@ -169,7 +169,8 @@ znika z panelu i z menu zdjęcia):
   usuwanie artefaktów JPEG; rodzaj (zdjęcie / grafika) i odszumianie w zakładce. Model swin_unet z
   projektu [nunif](https://github.com/nagadomi/nunif) autora waifu2x – wariant (ok. 20 MB) pobiera się
   sam przy pierwszym użyciu. Kadr, marginesy i maska skalują się razem ze zdjęciem. Dłuższy bok do
-  2000 px. Ustawienia › Preferencje › **Powiększanie (waifu2x)**.
+  2000 px (na Androidzie 1000 px – telefon liczy kilka razy wolniej). Ustawienia › Preferencje ›
+  **Powiększanie (waifu2x)**.
 - **Replicate** – edycja poleceniem (niżej).
 
 **Edycja AI (Replicate)** – panel „Edycja AI” albo prawy przycisk na zdjęciu: polecenie (własne
