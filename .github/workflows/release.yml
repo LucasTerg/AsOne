@@ -329,7 +329,12 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           cargo ndk -t arm64-v8a -t x86_64 -o android/app/src/main/jniLibs build --release -p asone --lib 2>&1 | tee -a "$RUNNER_TEMP/build.log"
       # ONNX Runtime dla lokalnych modeli AI: sama libonnxruntime.so z onnxruntime-android (bez części Javy
-      # z telemetrią) i licencje (assets/licenses).
+      # z telemetrią) i licencje (assets/licenses). Archiwa z poprzednich uruchomień – bez pobierania przy każdym
+      # pushu; skrypt i tak sprawdza ich SHA-256 i rozpakowuje od nowa.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/asone-onnxruntime
+          key: onnxruntime-android-${{ hashFiles('packaging/android/onnxruntime.sh') }}
       - name: ONNX Runtime (Android)
         run: |
           set -o pipefail
