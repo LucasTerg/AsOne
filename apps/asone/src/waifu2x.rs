@@ -317,8 +317,9 @@ mod tests {
     }
 
     #[test]
-    fn za_duze_zdjecie_bez_pobierania_modelu() {
-        // Limit sprawdzany przed pobraniem modelu i obliczeniami – za duże zdjęcie to od razu błąd.
+    fn za_duze_zdjecie_to_blad() {
+        // Za duże zdjęcie to od razu błąd z limitem w treści (w `upscale` limit jest sprawdzany przed pobraniem
+        // modelu).
         let img = RgbaImage::new(MAX_INPUT_SIDE + 1, 8);
         let v = Variant { style: Style::Photo, noise: Some(1), scale: 2 };
         let err = upscale(&img, v, false, None).unwrap_err();
