@@ -15,7 +15,9 @@ const TILE: u32 = 256;
 /// Zakładka sąsiednich kafelków (px wejścia) – płynne przejście zamiast szwu.
 const BLEND: u32 = 16;
 /// Największy dłuższy bok zdjęcia do powiększenia (waifu2x jest dla małych zdjęć; większe trwałyby minuty).
-pub const MAX_INPUT_SIDE: u32 = 2000;
+/// Na Androidzie mniej – procesor telefonu liczy kilka razy wolniej (Pixel 9 Pro: ×2 800×600 ≈ 47 s,
+/// 1000×750 ≈ 80 s, 1000×1000 ≈ 2 min; ×4 800×600 ≈ 68 s, 1000×750 ≈ 2 min).
+pub const MAX_INPUT_SIDE: u32 = if cfg!(target_os = "android") { 1000 } else { 2000 };
 
 /// Rodzaj obrazu – wybiera model.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -334,6 +336,15 @@ mod tests {
             assert_eq!(crate::mirror::sha256_hex(&std::fs::read(&dest).unwrap()), sum);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn za_duze_zdjecie_bez_pobierania_modelu() {
+        // Limit sprawdzany przed pobraniem modelu i obliczeniami – za duże zdjęcie to od razu błąd.
+        let img = RgbaImage::new(MAX_INPUT_SIDE + 1, 8);
+        let v = Variant { style: Style::Photo, noise: Some(1), scale: 2 };
+        let err = upscale(&img, v, false, None).unwrap_err();
+        assert!(err.contains(&MAX_INPUT_SIDE.to_string()), "{err}");
     }
 
     /// Prawdziwy model (pobiera ok. 20 MB): `cargo test -p asone waifu2x_na_zywo -- --ignored --nocapture`.
