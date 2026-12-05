@@ -1,7 +1,8 @@
 //! Zapasowy serwer modeli AI. Gdy oryginał (Hugging Face, unlimited.waifu2x.net) nie odda pliku, program po
 //! cichu sięga po kopię – i przyjmuje ją tylko z sumą SHA-256 przypiętą niżej (taką jak oryginał), więc
 //! podmieniony plik nie przejdzie. Gdy kopia też zawiedzie albo nie ma na niej pliku, użytkownik widzi zwykły
-//! błąd oryginału.
+//! błąd oryginału. RMBG-2.0 z kopii pobiera się także bez tokenu Hugging Face (licencja BRIA obowiązuje
+//! tak samo; program o niej informuje).
 //!
 //! Adres kopii jest podawany przy budowaniu w zmiennej `ASONE_MODEL_MIRROR` (w wydaniach z GitHub Actions –
 //! sekret repozytorium). Bez niej (kompilacje lokalne, forki, testy w PR) program pobiera tylko z oryginału.
@@ -40,13 +41,6 @@ fn source_in(base: Option<&str>, rel: &str) -> Option<(String, &'static str)> {
     Some((format!("{base}/{name}"), sum))
 }
 
-/// Czy po tym błędzie oryginału wolno sięgnąć po kopię. Pliki publiczne – zawsze. Model za bramką licencji
-/// (`gated`: RMBG-2.0 – token i akceptacja licencji BRIA na Hugging Face) – tylko przy awarii serwisu (brak
-/// połączenia, przekroczony czas, błąd serwera 5xx, 429), nigdy przy 401 / 403 / 404: kopia nie omija bramki.
-pub fn may_fall_back(gated: bool, err: &ureq::Error) -> bool {
-    !gated || !matches!(err, ureq::Error::StatusCode(code) if *code < 500 && *code != 429)
-}
-
 /// Suma SHA-256 szesnastkowo (małe litery), jak w [`FILES`].
 pub fn hex_digest(hasher: Sha256) -> String {
     hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
@@ -82,21 +76,5 @@ mod tests {
         assert!(FILES.iter().any(|(n, _)| *n == crate::settings::AiModel::Rmbg20.file_name()));
         assert!(FILES.iter().any(|(n, _)| *n == crate::settings::LAMA_FILE));
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    }
-
-    #[test]
-    fn kopia_nie_omija_bramki_licencji() {
-        use ureq::Error::{ConnectionFailed, HostNotFound, StatusCode};
-        // Model publiczny: każdy błąd oryginału (także przeniesiony plik – 404).
-        for e in [StatusCode(404), StatusCode(401), StatusCode(503), ConnectionFailed] {
-            assert!(may_fall_back(false, &e), "{e}");
-        }
-        // RMBG-2.0: tylko awaria serwisu.
-        for e in [StatusCode(500), StatusCode(503), StatusCode(429), ConnectionFailed, HostNotFound] {
-            assert!(may_fall_back(true, &e), "{e}");
-        }
-        for e in [StatusCode(401), StatusCode(403), StatusCode(404)] {
-            assert!(!may_fall_back(true, &e), "{e}");
-        }
     }
 }

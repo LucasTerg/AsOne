@@ -2,7 +2,8 @@
 //!
 //! * RMBG-1.4 – publiczny, plik do pobrania bez rejestracji,
 //! * RMBG-2.0 – dokładniejszy (BiRefNet); repozytorium na Hugging Face jest „gated”: do pobrania
-//!   potrzebny jest darmowy token (klucz API) i akceptacja licencji na stronie modelu,
+//!   potrzebny jest darmowy token (klucz API) i akceptacja licencji na stronie modelu (wydania z zapasowym
+//!   serwerem, [`crate::mirror`], pobierają go też bez tokenu),
 //! * RMBG-3.0 – online przez fal.ai ([`crate::fal`]): zdjęcie jest wysyłane, płatne za zdjęcie.
 //!
 //! Model dostaje pomniejszoną kopię zdjęcia (≤1024 px), rozciągniętą do 1024×1024, i zwraca maskę
@@ -668,8 +669,8 @@ pub fn download_model(model: crate::settings::ModelFile, dest: PathBuf, token: S
     rx
 }
 
-/// Pobranie modelu z `url`, a po błędzie – z zapasowego serwera (jeśli wolno, [`crate::mirror::may_fall_back`],
-/// i tylko z właściwą sumą SHA-256).
+/// Pobranie modelu z `url`, a po błędzie oryginału (nie zapisu na dysk) – z zapasowego serwera, tylko z właściwą
+/// sumą SHA-256.
 #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 fn fetch_model(
     model: crate::settings::ModelFile,
@@ -688,15 +689,15 @@ fn fetch_model(
         Ok(_) => return std::fs::rename(&part, dest).map_err(|e| t!("Zapis: {e}", e = e)),
         Err(e) => e,
     };
-    let _ = std::fs::remove_file(&part);
-    let may_fall_back = match &err {
-        FetchError::Http(e) => crate::mirror::may_fall_back(model.needs_token(), e),
-        FetchError::Stream(_) => true,
-        FetchError::Local(_) => false,
-    };
-    if may_fall_back && let Some((mirror_url, sum)) = crate::mirror::source(model.file_name()) {
+    // Błąd odpowiedzi serwera – pliku `.part` ta próba nie otworzyła (może go pisać inna kopia programu).
+    if !matches!(err, FetchError::Http(_)) {
+        let _ = std::fs::remove_file(&part);
+    }
+    if !matches!(err, FetchError::Local(_)) && let Some((mirror_url, sum)) = crate::mirror::source(model.file_name()) {
+        send(DownloadMsg::Progress { done: 0, total: None });
         match fetch(&mirror_url, None, &part, send) {
             Ok(got) if got == sum => return std::fs::rename(&part, dest).map_err(|e| t!("Zapis: {e}", e = e)),
+            Err(FetchError::Http(_)) => {}
             _ => {
                 let _ = std::fs::remove_file(&part);
             }
@@ -779,7 +780,7 @@ mod tests {
     }
 
     /// Zapasowy serwer: RMBG-1.4 przy niedostępnym oryginale z kopii (ok. 176 MB); RMBG-2.0 bez tokenu (401)
-    /// – kopia nie omija bramki licencji. `ASONE_MODEL_MIRROR=<adres> <plik testów> --ignored kopia_rmbg_na_zywo`.
+    /// też z kopii (ok. 1 GB – uruchamiać z TMPDIR na dysku). `ASONE_MODEL_MIRROR=<adres> <plik testów> --ignored kopia_rmbg_na_zywo`.
     #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
     #[test]
     #[ignore = "pobiera model z zapasowego serwera (ASONE_MODEL_MIRROR)"]
@@ -791,11 +792,12 @@ mod tests {
         fetch_model(model, "http://127.0.0.1:9/brak.onnx", &dest, "", &|_| {}).unwrap();
         let (_, sum) = crate::mirror::source(model.file_name()).unwrap();
         assert_eq!(crate::mirror::sha256_hex(&std::fs::read(&dest).unwrap()), sum);
+        // RMBG-2.0 bez tokenu: Hugging Face odpowiada 401, plik (ok. 1 GB) przychodzi z kopii.
         let model = ModelFile::Rmbg(AiModel::Rmbg20);
         let dest = dir.join("rmbg-2.0.onnx");
-        let err = fetch_model(model, model.download_url(), &dest, "", &|_| {}).unwrap_err();
-        assert!(err.contains("401"), "{err}");
-        assert!(!dest.exists() && !dest.with_extension("onnx.part").exists());
+        fetch_model(model, model.download_url(), &dest, "", &|_| {}).unwrap();
+        // Sumę sprawdza już `fetch_model` (bez zgodnej plik nie trafia na miejsce) – bez wczytywania 1 GB do pamięci.
+        assert!(dest.is_file() && !dest.with_extension("onnx.part").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

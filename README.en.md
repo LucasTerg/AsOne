@@ -93,5 +93,4 @@ MIT OR Apache-2.0 – see [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENS
 The optional AI models have their own licenses (BRIA RMBG-1.4 / 2.0: non-commercial; Big-LaMa:
 Apache-2.0; waifu2x / nunif: MIT). When the original source does not respond, GitHub release builds
 download them from a backup server, accepting only files whose SHA-256 matches the original
-(`apps/asone/src/mirror.rs`); RMBG-2.0 only during a Hugging Face outage, never instead of the token
-and license acceptance.
+(`apps/asone/src/mirror.rs`).

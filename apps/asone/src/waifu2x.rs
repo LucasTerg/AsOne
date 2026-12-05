@@ -230,9 +230,7 @@ fn download(url: &str, variant: Variant, dest: &Path) -> Result<(), String> {
     }
     let bytes = match get(url) {
         Ok(bytes) => bytes,
-        Err(e) => crate::mirror::may_fall_back(false, &e)
-            .then(|| crate::mirror::source(&format!("waifu2x/{}", variant.file_name())))
-            .flatten()
+        Err(e) => crate::mirror::source(&format!("waifu2x/{}", variant.file_name()))
             .and_then(|(mirror_url, sum)| get(&mirror_url).ok().filter(|b| crate::mirror::sha256_hex(b) == sum))
             .ok_or_else(|| t!("waifu2x: pobieranie modelu ({e})", e = e))?,
     };
@@ -318,6 +316,7 @@ mod tests {
 
     /// Zapasowy serwer: oryginał nie odpowiada → wariant z kopii, z właściwą sumą (pobiera ok. 20 MB).
     /// `ASONE_MODEL_MIRROR=<adres> <plik testów> --ignored kopia_waifu2x_na_zywo`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     #[ignore = "pobiera model z zapasowego serwera (ASONE_MODEL_MIRROR)"]
     fn kopia_waifu2x_na_zywo() {

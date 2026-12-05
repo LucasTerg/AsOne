@@ -953,7 +953,12 @@ fn ai_page(ui: &mut Ui, s: &mut Settings, download: Option<&DownloadView>, resul
                         ui.add(egui::ProgressBar::new(frac).desired_width(300.0).text(format!("{} · {text}", d.model.label())));
                     }
                     _ => {
-                        let needs_token = s.ai_model.needs_token() && s.hf_token.trim().is_empty();
+                        // Bez tokenu RMBG-2.0 pobiera się tylko z zapasowego serwera (gdy wydanie go ma).
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let mirrored = crate::mirror::source(s.ai_model.file_name()).is_some();
+                        #[cfg(target_arch = "wasm32")]
+                        let mirrored = false;
+                        let needs_token = s.ai_model.needs_token() && s.hf_token.trim().is_empty() && !mirrored;
                         let button = ui.add_enabled(crate::ai::AVAILABLE && !needs_token, egui::Button::new(t!("Pobierz model")));
                         let button = if needs_token {
                             button.on_disabled_hover_text(t!("RMBG-2.0 wymaga tokenu Hugging Face (poniżej)"))

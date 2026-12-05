@@ -316,8 +316,8 @@ Ustawienia › Preferencje › **Usuwanie tła (AI)**: wybór modelu, ścieżka 
 
 Gdy oryginalne źródło (Hugging Face, unlimited.waifu2x.net) nie odda pliku, wydania z GitHuba pobierają
 modele RMBG, LaMa i część wariantów waifu2x z zapasowego serwera – tylko z sumą SHA-256 zgodną z
-oryginałem (`apps/asone/src/mirror.rs`). Adres podawany przy budowaniu (`ASONE_MODEL_MIRROR`, sekret
-w GitHub Actions); RMBG-2.0 z kopii tylko przy awarii Hugging Face, nie zamiast tokenu i licencji.
+oryginałem (`apps/asone/src/mirror.rs`). Adres kopii jest podawany przy budowaniu (`ASONE_MODEL_MIRROR`,
+sekret w GitHub Actions).
 
 RMBG-3.0 to model dyfuzyjny 8 mld parametrów (karta graficzna ≥ 32 GB), więc działa tylko online:
 AsOne wysyła zdjęcie (JPEG, dłuższy bok do 2048 px, bez metadanych) i dostaje maskę w rozmiarze
