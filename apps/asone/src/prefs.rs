@@ -539,8 +539,8 @@ fn naming_page(ui: &mut Ui, s: &mut Settings, hover_paste_paused: bool, result: 
     ui.add_space(10.0);
     let opts = s.naming_options(crate::platform::local_date());
     let start = s.start_number.max(1) as usize;
-    let ex1 = asone_core::naming::build_filename_with("Nazwa-MARKA-Model", start, None, "jpg", &opts);
-    let ex2 = asone_core::naming::build_filename_with("Nazwa-MARKA-Model", start + 1, None, "jpg", &opts);
+    let ex1 = s.output_file_name("Nazwa-MARKA-Model", start, None, &opts);
+    let ex2 = s.output_file_name("Nazwa-MARKA-Model", start + 1, None, &opts);
     egui::Frame::new()
         .fill(pal.field)
         .corner_radius(egui::CornerRadius::same(pal.radius))
@@ -552,8 +552,8 @@ fn naming_page(ui: &mut Ui, s: &mut Settings, hover_paste_paused: bool, result: 
                 ui.monospace(format!("{ex1},  {ex2}"));
             });
             if s.allow_empty_name {
-                let n1 = asone_core::naming::build_filename_with("", start, None, "jpg", &opts);
-                let n2 = asone_core::naming::build_filename_with("", start + 1, None, "jpg", &opts);
+                let n1 = s.output_file_name("", start, None, &opts);
+                let n2 = s.output_file_name("", start + 1, None, &opts);
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(pal.text_dim, t!("Bez nazwy:"));
                     ui.monospace(format!("{n1},  {n2}"));

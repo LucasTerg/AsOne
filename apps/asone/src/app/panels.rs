@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use asone_core::naming::build_filename_with;
 use egui::{Align2, Color32, CornerRadius, RichText, Ui, vec2};
 
 use super::{AboutTab, AsOneApp, ReportEntry};
@@ -134,8 +133,7 @@ impl AsOneApp {
                 let first = self.settings.start_number.max(1) as usize;
                 let preview = if self.settings.has_effective_name(&self.base_name) {
                     let naming = self.naming_options();
-                    let ext = self.settings.export_format.to_core().ext();
-                    format!("» {}", build_filename_with(&self.base_name, first, None, ext, &naming))
+                    format!("» {}", self.settings.output_file_name(&self.base_name, first, None, &naming))
                 } else {
                     "» …".to_string()
                 };
@@ -415,7 +413,7 @@ impl AsOneApp {
             let mut reject = false;
             let naming = self.naming_options();
             let first = self.settings.start_number.max(1) as usize;
-            let preview_new = build_filename_with(&dlg.proposed, first, None, "jpg", &naming);
+            let preview_new = self.settings.output_file_name(&dlg.proposed, first, None, &naming);
             egui::Window::new(t!("Nowa nazwa ze schowka"))
                 .id(egui::Id::new("asone_paste_confirm"))
                 .open(&mut open)
