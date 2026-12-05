@@ -37,9 +37,15 @@ fetch() {
     return
   fi
   echo "==> pobieranie $url"
-  curl -fsSL --retry 5 --retry-delay 5 -o "$dest.part" "$url"
-  echo "$sum  $dest.part" | sha256sum -c --quiet -
-  mv "$dest.part" "$dest"
+  # Własna nazwa tymczasowa – dwa równoległe budowania ze wspólnym CACHE sobie nie przeszkadzają.
+  local part
+  part="$(mktemp "$dest.XXXXXX.part")"
+  if ! curl -fsSL --retry 5 --retry-delay 5 -o "$part" "$url" || ! echo "$sum  $part" | sha256sum -c --quiet -; then
+    rm -f "$part"
+    echo "błąd: $url – pobieranie albo suma SHA-256" >&2
+    exit 1
+  fi
+  mv -f "$part" "$dest"
 }
 
 echo "==> ONNX Runtime $VERSION (Android: ${ABIS[*]})"

@@ -649,7 +649,8 @@ pub enum DownloadMsg {
     Failed(String),
 }
 
-/// Pobiera model do `dest` (przez plik `.part`), z tokenem Hugging Face, jeśli podany.
+/// Pobiera model do `dest` (przez plik `.part`). Token Hugging Face idzie tylko do modelu, który go wymaga
+/// (RMBG-2.0) – publiczne pliki (RMBG-1.4, LaMa) pobierane są bez niego.
 #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 pub fn download_model(model: crate::settings::ModelFile, dest: PathBuf, token: String, ctx: egui::Context) -> Receiver<DownloadMsg> {
     let (tx, rx) = crossbeam_channel::unbounded();
@@ -665,7 +666,7 @@ pub fn download_model(model: crate::settings::ModelFile, dest: PathBuf, token: S
             }
             let mut req = ureq::get(model.download_url());
             let token = token.trim();
-            if !token.is_empty() {
+            if model.needs_token() && !token.is_empty() {
                 req = req.header("Authorization", &format!("Bearer {token}"));
             }
             let resp = req.call().map_err(|e| match e {

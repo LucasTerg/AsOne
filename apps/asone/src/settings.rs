@@ -142,6 +142,11 @@ impl ModelFile {
             ModelFile::Lama => LAMA_PAGE,
         }
     }
+
+    /// Czy pobieranie wymaga tokenu Hugging Face (tylko RMBG-2.0) – inne modele są publiczne i tokenu nie dostają.
+    pub fn needs_token(self) -> bool {
+        matches!(self, ModelFile::Rmbg(m) if m.needs_token())
+    }
 }
 
 /// Model edycji zdjęcia poleceniem na Replicate.
@@ -1078,6 +1083,13 @@ mod tests {
         assert_eq!(s.export_format, ExportFormat::Jpeg);
         s.reset_section(PrefsSection::Interface);
         assert!(!s.single_instance);
+    }
+
+    #[test]
+    fn token_tylko_dla_rmbg20() {
+        assert!(ModelFile::Rmbg(AiModel::Rmbg20).needs_token());
+        assert!(!ModelFile::Rmbg(AiModel::Rmbg14).needs_token());
+        assert!(!ModelFile::Lama.needs_token());
     }
 
     #[test]
