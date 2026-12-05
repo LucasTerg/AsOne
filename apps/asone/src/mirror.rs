@@ -55,6 +55,24 @@ pub fn part_path(dest: &Path) -> PathBuf {
     dest.with_file_name(format!(".{}.asone-{}-{n}.part", file_name(dest), std::process::id()))
 }
 
+/// Tworzy plik tymczasowy pobierania i blokuje go na czas zapisu (blokada znika z zamknięciem pliku albo końcem
+/// procesu): [`remove_stale_parts`] nie ruszy pliku, który ktoś jeszcze pisze – choćby pobieranie stało.
+pub fn create_part(part: &Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::File::create(part)?;
+    // Dysk bez blokad (np. część udziałów sieciowych) – zostaje sam wiek pliku.
+    let _ = file.try_lock();
+    Ok(file)
+}
+
+/// Czy plik tymczasowy blokuje trwające pobieranie (także w innym oknie AsOne).
+fn in_use(path: &Path) -> bool {
+    match std::fs::File::open(path) {
+        Ok(file) => matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        // Nie da się sprawdzić – lepiej zostawić.
+        Err(_) => true,
+    }
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
@@ -75,7 +93,7 @@ fn is_part_of(file: &str, name: &str) -> bool {
 const STALE: Duration = Duration::from_secs(10 * 60);
 
 /// Usuwa porzucone pliki tymczasowe pobierania `dest` (np. po zamknięciu programu w trakcie): tylko te, których
-/// nikt nie zmieniał od 10 min, więc pobieranie trwające w innym oknie zostaje nietknięte.
+/// nikt nie zmieniał od 10 min i których nie blokuje trwające pobieranie ([`create_part`]) – także w innym oknie.
 pub fn remove_stale_parts(dest: &Path) {
     let (Some(dir), name) = (dest.parent(), file_name(dest)) else { return };
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -87,7 +105,7 @@ pub fn remove_stale_parts(dest: &Path) {
         let stale = entry
             .metadata()
             .is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age >= STALE)));
-        if stale {
+        if stale && !in_use(&entry.path()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -162,9 +180,17 @@ mod tests {
         let fresh = file(".rmbg-1.4.onnx.asone-2-0.part", None);
         let other = file("film.mkv.part", Some(old));
         let model = file(name, Some(old));
+        // Pobieranie, które stoi ponad 10 min (np. wstrzymane okno), ale wciąż trzyma swój plik.
+        let busy_path = dir.join(".rmbg-1.4.onnx.asone-3-0.part");
+        let busy = create_part(&busy_path).unwrap();
+        busy.set_modified(old).unwrap();
         remove_stale_parts(&dest);
         assert!(!stale.exists() && !legacy.exists());
-        assert!(fresh.exists() && other.exists() && model.exists());
+        assert!(fresh.exists() && other.exists() && model.exists() && busy_path.exists());
+        // Po zamknięciu (albo końcu procesu) blokada znika i plik jest sprzątany.
+        drop(busy);
+        remove_stale_parts(&dest);
+        assert!(!busy_path.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

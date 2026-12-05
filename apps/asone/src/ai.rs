@@ -744,7 +744,7 @@ fn fetch(url: &str, auth: Option<&str>, part: &Path, send: &dyn Fn(DownloadMsg))
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
     let mut reader = resp.into_body().into_reader();
-    let mut file = std::fs::File::create(part).map_err(|e| FetchError::Local(format!("{}: {e}", part.display())))?;
+    let mut file = crate::mirror::create_part(part).map_err(|e| FetchError::Local(format!("{}: {e}", part.display())))?;
     let mut hasher = sha2::Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
     let mut done = 0u64;

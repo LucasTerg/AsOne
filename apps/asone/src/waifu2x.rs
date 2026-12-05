@@ -236,7 +236,9 @@ fn download(url: &str, variant: Variant, dest: &Path) -> Result<(), String> {
             .ok_or_else(|| t!("waifu2x: pobieranie modelu ({e})", e = e))?,
     };
     let part = crate::mirror::part_path(dest);
-    let saved = std::fs::write(&part, &bytes).and_then(|()| std::fs::rename(&part, dest));
+    let saved = crate::mirror::create_part(&part)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes))
+        .and_then(|()| std::fs::rename(&part, dest));
     if saved.is_err() {
         let _ = std::fs::remove_file(&part);
     }
