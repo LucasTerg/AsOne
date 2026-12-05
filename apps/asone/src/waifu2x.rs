@@ -213,34 +213,36 @@ fn ensure_model(variant: Variant) -> Result<PathBuf, String> {
     if path.is_file() {
         return Ok(path);
     }
-    download(&variant.url(), &path)?;
+    download(&variant.url(), variant, &path)?;
     Ok(path)
 }
 
+/// Pobiera model z `url`, a gdy się nie uda – po cichu z zapasowego serwera ([`crate::mirror`], tylko z właściwą
+/// sumą SHA-256; jest tam część wariantów). Błąd, jeśli się pojawi, jest zawsze błędem oryginału.
 #[cfg(not(target_arch = "wasm32"))]
-fn download(url: &str, dest: &Path) -> Result<(), String> {
+fn download(url: &str, variant: Variant, dest: &Path) -> Result<(), String> {
+    fn get(url: &str) -> Result<Vec<u8>, ureq::Error> {
+        let mut resp = ureq::get(url).config().timeout_global(Some(std::time::Duration::from_secs(300))).build().call()?;
+        resp.body_mut().with_config().limit(200 * 1024 * 1024).read_to_vec()
+    }
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let mut resp = ureq::get(url)
-        .config()
-        .timeout_global(Some(std::time::Duration::from_secs(300)))
-        .build()
-        .call()
-        .map_err(|e| t!("waifu2x: pobieranie modelu ({e})", e = e))?;
-    let bytes = resp
-        .body_mut()
-        .with_config()
-        .limit(200 * 1024 * 1024)
-        .read_to_vec()
-        .map_err(|e| t!("waifu2x: pobieranie modelu ({e})", e = e))?;
+    let bytes = match get(url) {
+        Ok(bytes) => bytes,
+        Err(e) => crate::mirror::may_fall_back(false, &e)
+            .then(|| crate::mirror::source(&format!("waifu2x/{}", variant.file_name())))
+            .flatten()
+            .and_then(|(mirror_url, sum)| get(&mirror_url).ok().filter(|b| crate::mirror::sha256_hex(b) == sum))
+            .ok_or_else(|| t!("waifu2x: pobieranie modelu ({e})", e = e))?,
+    };
     let part = dest.with_extension("onnx.part");
     std::fs::write(&part, &bytes).map_err(|e| t!("Zapis: {e}", e = e))?;
     std::fs::rename(&part, dest).map_err(|e| t!("Zapis: {e}", e = e))
 }
 
 #[cfg(target_arch = "wasm32")]
-fn download(_url: &str, _dest: &Path) -> Result<(), String> {
+fn download(_url: &str, _variant: Variant, _dest: &Path) -> Result<(), String> {
     Err(t!("waifu2x działa lokalnie na Linux, Windows, macOS i Androidzie").into())
 }
 
@@ -312,6 +314,24 @@ mod tests {
         assert_eq!(edge_weight(100, 480, 32.0, false, false), 1.0);
         assert!(edge_weight(0, 480, 32.0, true, false) < 0.05);
         assert!(edge_weight(479, 480, 32.0, false, true) < 0.05);
+    }
+
+    /// Zapasowy serwer: oryginał nie odpowiada → wariant z kopii, z właściwą sumą (pobiera ok. 20 MB).
+    /// `ASONE_MODEL_MIRROR=<adres> <plik testów> --ignored kopia_waifu2x_na_zywo`.
+    #[test]
+    #[ignore = "pobiera model z zapasowego serwera (ASONE_MODEL_MIRROR)"]
+    fn kopia_waifu2x_na_zywo() {
+        let dir = std::env::temp_dir().join(format!("asone-kopia-w2x-{}", std::process::id()));
+        let v = Variant { style: Style::Photo, noise: Some(1), scale: 2 };
+        let dest = dir.join(v.file_name());
+        download("http://127.0.0.1:9/brak.onnx", v, &dest).unwrap();
+        let (_, sum) = crate::mirror::source(&format!("waifu2x/{}", v.file_name())).unwrap();
+        assert_eq!(crate::mirror::sha256_hex(&std::fs::read(&dest).unwrap()), sum);
+        // Wariantu, którego na kopii nie ma, nie da się pobrać – błąd oryginału, bez wzmianki o kopii.
+        let v = Variant { style: Style::Art, noise: None, scale: 4 };
+        let err = download("http://127.0.0.1:9/brak.onnx", v, &dir.join(v.file_name())).unwrap_err();
+        assert!(err.contains("127.0.0.1") || err.to_lowercase().contains("connect"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Prawdziwy model (pobiera ok. 20 MB): `cargo test -p asone waifu2x_na_zywo -- --ignored --nocapture`.

@@ -22,6 +22,9 @@ pub mod history;
 pub mod instance;
 pub mod lama;
 pub mod loader;
+/// Zapasowy serwer modeli AI (adres z czasu budowania, pliki sprawdzane SHA-256).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mirror;
 /// Węzły grafu ONNX bez wczytywania wag (wtyczka WebGPU na Linuksie).
 #[cfg(any(test, all(feature = "ai", target_os = "linux")))]
 pub mod onnx_graph;

@@ -314,6 +314,11 @@ Ustawienia › Preferencje › **Usuwanie tła (AI)**: wybór modelu, ścieżka 
 | BRIA RMBG-2.0 | [model.onnx](https://huggingface.co/briaai/RMBG-2.0/resolve/main/onnx/model.onnx) (~1 GB) | token Hugging Face (darmowy po rejestracji, <https://huggingface.co/settings/tokens>) + akceptacja licencji na stronie modelu | **~7,6 GB** · 15–20 s |
 | BRIA RMBG-3.0 online | – (serwer [fal.ai `bria/rmbg-3`](https://fal.ai/models/bria/rmbg-3)) | klucz API fal.ai i kredyty: płatne za zdjęcie (0,018 USD wg cennika z 20.11.2026); **do zastosowań komercyjnych** | – · kilka–kilkanaście s |
 
+Gdy oryginalne źródło (Hugging Face, unlimited.waifu2x.net) nie odda pliku, wydania z GitHuba pobierają
+modele RMBG, LaMa i część wariantów waifu2x z zapasowego serwera – tylko z sumą SHA-256 zgodną z
+oryginałem (`apps/asone/src/mirror.rs`). Adres podawany przy budowaniu (`ASONE_MODEL_MIRROR`, sekret
+w GitHub Actions); RMBG-2.0 z kopii tylko przy awarii Hugging Face, nie zamiast tokenu i licencji.
+
 RMBG-3.0 to model dyfuzyjny 8 mld parametrów (karta graficzna ≥ 32 GB), więc działa tylko online:
 AsOne wysyła zdjęcie (JPEG, dłuższy bok do 2048 px, bez metadanych) i dostaje maskę w rozmiarze
 zdjęcia. Test (płatne zapytanie): `FAL_KEY=… cargo test -p asone fal_na_zywo -- --ignored`.

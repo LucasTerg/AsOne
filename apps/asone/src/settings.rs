@@ -147,6 +147,14 @@ impl ModelFile {
     pub fn needs_token(self) -> bool {
         matches!(self, ModelFile::Rmbg(m) if m.needs_token())
     }
+
+    /// Nazwa pliku modelu (też na zapasowym serwerze, [`crate::mirror`]).
+    pub fn file_name(self) -> &'static str {
+        match self {
+            ModelFile::Rmbg(m) => m.file_name(),
+            ModelFile::Lama => LAMA_FILE,
+        }
+    }
 }
 
 /// Model edycji zdjęcia poleceniem na Replicate.

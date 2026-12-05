@@ -650,73 +650,116 @@ pub enum DownloadMsg {
 }
 
 /// Pobiera model do `dest` (przez plik `.part`). Token Hugging Face idzie tylko do modelu, który go wymaga
-/// (RMBG-2.0) – publiczne pliki (RMBG-1.4, LaMa) pobierane są bez niego.
+/// (RMBG-2.0) – publiczne pliki (RMBG-1.4, LaMa) pobierane są bez niego. Gdy oryginał nie odda pliku, po cichu
+/// próbuje zapasowego serwera ([`crate::mirror`]); błąd, jeśli się pojawi, jest zawsze błędem oryginału.
 #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 pub fn download_model(model: crate::settings::ModelFile, dest: PathBuf, token: String, ctx: egui::Context) -> Receiver<DownloadMsg> {
     let (tx, rx) = crossbeam_channel::unbounded();
     crate::platform::spawn_detached("download", move || {
-        let send = |m| {
+        let send = |m: DownloadMsg| {
             let _ = tx.send(m);
             ctx.request_repaint();
         };
-        let result = (|| -> Result<PathBuf, String> {
-            use std::io::{Read, Write};
-            if let Some(dir) = dest.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            }
-            let mut req = ureq::get(model.download_url());
-            let token = token.trim();
-            if model.needs_token() && !token.is_empty() {
-                req = req.header("Authorization", &format!("Bearer {token}"));
-            }
-            let resp = req.call().map_err(|e| match e {
-                ureq::Error::StatusCode(401) => {
-                    t!("Hugging Face: 401 – brak lub błędny token (klucz API)").to_string()
-                }
-                ureq::Error::StatusCode(403) => t!(
-                    "Hugging Face: 403 – zaakceptuj licencję modelu na {url} (zalogowany tym samym kontem co token)",
-                    url = model.page_url()
-                ),
-                other => t!("Pobieranie: {other}", other = other),
-            })?;
-            let total = resp
-                .headers()
-                .get("content-length")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok());
-            let mut reader = resp.into_body().into_reader();
-            let part = dest.with_extension("onnx.part");
-            let mut file = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
-            let mut buf = vec![0u8; 256 * 1024];
-            let mut done = 0u64;
-            let mut last = 0u64;
-            loop {
-                let n = reader.read(&mut buf).map_err(|e| t!("Pobieranie: {e}", e = e))?;
-                if n == 0 {
-                    break;
-                }
-                file.write_all(&buf[..n]).map_err(|e| t!("Zapis: {e}", e = e))?;
-                done += n as u64;
-                if done - last > 2 * 1024 * 1024 {
-                    last = done;
-                    send(DownloadMsg::Progress { done, total });
-                }
-            }
-            file.flush().map_err(|e| t!("Zapis: {e}", e = e))?;
-            drop(file);
-            if total.is_some_and(|t| t != done) {
-                let _ = std::fs::remove_file(&part);
-                return Err(t!("Pobieranie przerwane (niepełny plik)").into());
-            }
-            std::fs::rename(&part, &dest).map_err(|e| t!("Zapis: {e}", e = e))?;
-            Ok(dest.clone())
-        })();
-        match result {
-            Ok(p) => send(DownloadMsg::Done(p)),
+        match fetch_model(model, model.download_url(), &dest, &token, &send) {
+            Ok(()) => send(DownloadMsg::Done(dest)),
             Err(e) => send(DownloadMsg::Failed(e)),
         }
     });
     rx
+}
+
+/// Pobranie modelu z `url`, a po błędzie – z zapasowego serwera (jeśli wolno, [`crate::mirror::may_fall_back`],
+/// i tylko z właściwą sumą SHA-256).
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
+fn fetch_model(
+    model: crate::settings::ModelFile,
+    url: &str,
+    dest: &Path,
+    token: &str,
+    send: &dyn Fn(DownloadMsg),
+) -> Result<(), String> {
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let part = dest.with_extension("onnx.part");
+    let token = token.trim();
+    let auth = (model.needs_token() && !token.is_empty()).then(|| format!("Bearer {token}"));
+    let err = match fetch(url, auth.as_deref(), &part, send) {
+        Ok(_) => return std::fs::rename(&part, dest).map_err(|e| t!("Zapis: {e}", e = e)),
+        Err(e) => e,
+    };
+    let _ = std::fs::remove_file(&part);
+    let may_fall_back = match &err {
+        FetchError::Http(e) => crate::mirror::may_fall_back(model.needs_token(), e),
+        FetchError::Stream(_) => true,
+        FetchError::Local(_) => false,
+    };
+    if may_fall_back && let Some((mirror_url, sum)) = crate::mirror::source(model.file_name()) {
+        match fetch(&mirror_url, None, &part, send) {
+            Ok(got) if got == sum => return std::fs::rename(&part, dest).map_err(|e| t!("Zapis: {e}", e = e)),
+            _ => {
+                let _ = std::fs::remove_file(&part);
+            }
+        }
+    }
+    Err(match err {
+        FetchError::Http(ureq::Error::StatusCode(401)) => t!("Hugging Face: 401 – brak lub błędny token (klucz API)").to_string(),
+        FetchError::Http(ureq::Error::StatusCode(403)) => t!(
+            "Hugging Face: 403 – zaakceptuj licencję modelu na {url} (zalogowany tym samym kontem co token)",
+            url = model.page_url()
+        ),
+        FetchError::Http(other) => t!("Pobieranie: {other}", other = other),
+        FetchError::Stream(msg) | FetchError::Local(msg) => msg,
+    })
+}
+
+/// Błąd pobierania: odpowiedź serwera, przerwany transfer (oba – powód, by spróbować kopii) albo zapis na dysk.
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
+enum FetchError {
+    Http(ureq::Error),
+    Stream(String),
+    Local(String),
+}
+
+/// Pobiera `url` do `part` z paskiem postępu; zwraca SHA-256 pobranego pliku.
+#[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
+fn fetch(url: &str, auth: Option<&str>, part: &Path, send: &dyn Fn(DownloadMsg)) -> Result<String, FetchError> {
+    use sha2::Digest;
+    use std::io::{Read, Write};
+    let mut req = ureq::get(url);
+    if let Some(auth) = auth {
+        req = req.header("Authorization", auth);
+    }
+    let resp = req.call().map_err(FetchError::Http)?;
+    let total = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    let mut reader = resp.into_body().into_reader();
+    let mut file = std::fs::File::create(part).map_err(|e| FetchError::Local(format!("{}: {e}", part.display())))?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut done = 0u64;
+    let mut last = 0u64;
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| FetchError::Stream(t!("Pobieranie: {e}", e = e)))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        file.write_all(&buf[..n]).map_err(|e| FetchError::Local(t!("Zapis: {e}", e = e)))?;
+        done += n as u64;
+        if done - last > 2 * 1024 * 1024 {
+            last = done;
+            send(DownloadMsg::Progress { done, total });
+        }
+    }
+    file.flush().map_err(|e| FetchError::Local(t!("Zapis: {e}", e = e)))?;
+    if total.is_some_and(|t| t != done) {
+        return Err(FetchError::Stream(t!("Pobieranie przerwane (niepełny plik)").into()));
+    }
+    Ok(crate::mirror::hex_digest(hasher))
 }
 
 #[cfg(test)]
@@ -733,6 +776,27 @@ mod tests {
         } else {
             assert!(matches!(e, Err(AiError::BackendUnavailable(_))));
         }
+    }
+
+    /// Zapasowy serwer: RMBG-1.4 przy niedostępnym oryginale z kopii (ok. 176 MB); RMBG-2.0 bez tokenu (401)
+    /// – kopia nie omija bramki licencji. `ASONE_MODEL_MIRROR=<adres> <plik testów> --ignored kopia_rmbg_na_zywo`.
+    #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
+    #[test]
+    #[ignore = "pobiera model z zapasowego serwera (ASONE_MODEL_MIRROR)"]
+    fn kopia_rmbg_na_zywo() {
+        use crate::settings::ModelFile;
+        let dir = std::env::temp_dir().join(format!("asone-kopia-rmbg-{}", std::process::id()));
+        let dest = dir.join("rmbg-1.4.onnx");
+        let model = ModelFile::Rmbg(AiModel::Rmbg14);
+        fetch_model(model, "http://127.0.0.1:9/brak.onnx", &dest, "", &|_| {}).unwrap();
+        let (_, sum) = crate::mirror::source(model.file_name()).unwrap();
+        assert_eq!(crate::mirror::sha256_hex(&std::fs::read(&dest).unwrap()), sum);
+        let model = ModelFile::Rmbg(AiModel::Rmbg20);
+        let dest = dir.join("rmbg-2.0.onnx");
+        let err = fetch_model(model, model.download_url(), &dest, "", &|_| {}).unwrap_err();
+        assert!(err.contains("401"), "{err}");
+        assert!(!dest.exists() && !dest.with_extension("onnx.part").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

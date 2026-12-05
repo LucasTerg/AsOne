@@ -24,6 +24,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Zapasowy serwer modeli AI (apps/asone/src/mirror.rs) – adres wkompilowywany w program; bez sekretu
+  # (forki) pusty, a program pobiera modele tylko z oryginalnych źródeł.
+  ASONE_MODEL_MIRROR: ${{ secrets.ASONE_MODEL_MIRROR }}
 
 jobs:
   linux:
