@@ -1,0 +1,235 @@
+{
+  "repo": {
+    "timestamp": 1796632770000,
+    "version": 20002,
+    "name": "AsOne",
+    "icon": "icon.png",
+    "address": "https://asone.lmk.one/fdroid/repo",
+    "description": "Wersje AsOne na Androida budowane przez GitHub Actions z kodu https://github.com/LucasTerg/AsOne \u2013 edytor zdj\u0119\u0107 produktowych."
+  },
+  "requests": {
+    "install": [],
+    "uninstall": []
+  },
+  "apps": [
+    {
+      "authorName": "LucasTerg",
+      "categories": [
+        "Graphics"
+      ],
+      "changelog": "https://github.com/LucasTerg/AsOne/releases",
+      "suggestedVersionCode": "167775082",
+      "description": "AsOne przygotowuje paczk\u0119 zdj\u0119\u0107 produktu do publikacji w sieci: kadrowanie,\nmarginesy, bia\u0142e t\u0142o, kwadrat 1:1, usuwanie t\u0142a gumk\u0105 i prostok\u0105tem, nazwy\nplik\u00f3w wed\u0142ug wzoru Nazwa-MARKA-Model-1.jpg oraz zapis do Progressive JPEG\nbez metadanych, z limitami wymiar\u00f3w i rozmiaru pliku.\n\nWersja na Androida jest pr\u00f3bna \u2013 pe\u0142na wersja dzia\u0142a na Linuksie, Windows,\nmacOS i FreeBSD.",
+      "issueTracker": "https://github.com/LucasTerg/AsOne/issues",
+      "license": "MIT",
+      "name": "AsOne",
+      "sourceCode": "https://github.com/LucasTerg/AsOne",
+      "summary": "Zdj\u0119cia produktowe do internetu \u2013 kadr, t\u0142o, nazwy, JPEG",
+      "webSite": "https://github.com/LucasTerg/AsOne",
+      "added": 1796321295000,
+      "packageName": "io.github.lucasterg.asone",
+      "lastUpdated": 1796632766000,
+      "localized": {
+        "en-US": {
+          "icon": "icon_-_IiIKeG7P_1c-rmTAeWwkoLCrvnggQoVlUZq6u0Yic=.png"
+        }
+      }
+    }
+  ],
+  "packages": {
+    "io.github.lucasterg.asone": [
+      {
+        "added": 1796632766000,
+        "apkName": "io.github.lucasterg.asone_167775082.apk",
+        "hash": "5a03c0df8dda90bbe96cfdc667f5ff5cb3f477b5efe3293e50ed0e22a5d962db",
+        "hashType": "sha256",
+        "minSdkVersion": 26,
+        "nativecode": [
+          "x86_64"
+        ],
+        "packageName": "io.github.lucasterg.asone",
+        "sig": "ab1d1da42cc4405bbe10c79cbd619a19",
+        "signer": "74b23e2a2688b820b1cb70b47d702f16bc7cfb1f129af377d7fd11a92bf33e3e",
+        "size": 29345549,
+        "targetSdkVersion": 36,
+        "uses-permission": [
+          [
+            "android.permission.INTERNET",
+            null
+          ],
+          [
+            "io.github.lucasterg.asone.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            null
+          ]
+        ],
+        "versionCode": 167775082,
+        "versionName": "0.1.36"
+      },
+      {
+        "added": 1796632766000,
+        "apkName": "io.github.lucasterg.asone_167775081.apk",
+        "hash": "d2127a37b30d9e1aee0b43b2befa89f5f5309321f41d82e387361233ee9c9ae7",
+        "hashType": "sha256",
+        "minSdkVersion": 26,
+        "nativecode": [
+          "arm64-v8a"
+        ],
+        "packageName": "io.github.lucasterg.asone",
+        "sig": "ab1d1da42cc4405bbe10c79cbd619a19",
+        "signer": "74b23e2a2688b820b1cb70b47d702f16bc7cfb1f129af377d7fd11a92bf33e3e",
+        "size": 25708955,
+        "targetSdkVersion": 36,
+        "uses-permission": [
+          [
+            "android.permission.INTERNET",
+            null
+          ],
+          [
+            "io.github.lucasterg.asone.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            null
+          ]
+        ],
+        "versionCode": 167775081,
+        "versionName": "0.1.36"
+      },
+      {
+        "added": 1796468098000,
+        "apkName": "io.github.lucasterg.asone_167775072.apk",
+        "hash": "2f53a1e5c6a2824d306e952c1935c2b7a6f5aeba2a2d37b7b80fbef5c455f798",
+        "hashType": "sha256",
+        "minSdkVersion": 26,
+        "nativecode": [
+          "x86_64"
+        ],
+        "packageName": "io.github.lucasterg.asone",
+        "sig": "ab1d1da42cc4405bbe10c79cbd619a19",
+        "signer": "74b23e2a2688b820b1cb70b47d702f16bc7cfb1f129af377d7fd11a92bf33e3e",
+        "size": 29338649,
+        "targetSdkVersion": 36,
+        "uses-permission": [
+          [
+            "android.permission.INTERNET",
+            null
+          ],
+          [
+            "io.github.lucasterg.asone.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            null
+          ]
+        ],
+        "versionCode": 167775072,
+        "versionName": "0.1.35"
+      },
+      {
+        "added": 1796468098000,
+        "apkName": "io.github.lucasterg.asone_167775071.apk",
+        "hash": "b3672e0d53d52ad7350b137a9a4c4d9fc507616c595743b929cc1b196f4b545a",
+        "hashType": "sha256",
+        "minSdkVersion": 26,
+        "nativecode": [
+          "arm64-v8a"
+        ],
+        "packageName": "io.github.lucasterg.asone",
+        "sig": "ab1d1da42cc4405bbe10c79cbd619a19",
+        "signer": "74b23e2a2688b820b1cb70b47d702f16bc7cfb1f129af377d7fd11a92bf33e3e",
+        "size": 25703119,
+        "targetSdkVersion": 36,
+        "uses-permission": [
+          [
+            "android.permission.INTERNET",
+            null
+          ],
+          [
+            "io.github.lucasterg.asone.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            null
+          ]
+        ],
+        "versionCode": 167775071,
+        "versionName": "0.1.35"
+      },
+      {
+        "added": 1796404244000,
+        "apkName": "io.github.lucasterg.asone_16777506.apk",
+        "hash": "d2ab009b2dbc8821a8654e95dce7779b458daf7e686e30a2761b322e7de7859b",
+        "hashType": "sha256",
+        "minSdkVersion": 26,
+        "nativecode": [
+          "arm64-v8a",
+          "x86_64"
+        ],
+        "packageName": "io.github.lucasterg.asone",
+        "sig": "ab1d1da42cc4405bbe10c79cbd619a19",
+        "signer": "74b23e2a2688b820b1cb70b47d702f16bc7cfb1f129af377d7fd11a92bf33e3e",
+        "size": 21796178,
+        "targetSdkVersion": 36,
+        "uses-permission": [
+          [
+            "android.permission.INTERNET",
+            null
+          ],
+          [
+            "io.github.lucasterg.asone.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            null
+          ]
+        ],
+        "versionCode": 16777506,
+        "versionName": "0.1.34"
+      },
+      {
+        "added": 1796321295000,
+        "apkName": "io.github.lucasterg.asone_16777505.apk",
+        "hash": "53e0b812e4ee4b05a5b8593d6ccb43cc1042461c015cf5b983dba24f20d1d693",
+        "hashType": "sha256",
+        "minSdkVersion": 26,
+        "nativecode": [
+          "arm64-v8a",
+          "x86_64"
+        ],
+        "packageName": "io.github.lucasterg.asone",
+        "sig": "ab1d1da42cc4405bbe10c79cbd619a19",
+        "signer": "74b23e2a2688b820b1cb70b47d702f16bc7cfb1f129af377d7fd11a92bf33e3e",
+        "size": 21601806,
+        "targetSdkVersion": 36,
+        "uses-permission": [
+          [
+            "android.permission.INTERNET",
+            null
+          ],
+          [
+            "io.github.lucasterg.asone.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            null
+          ]
+        ],
+        "versionCode": 16777505,
+        "versionName": "0.1.33"
+      },
+      {
+        "added": 1796325145000,
+        "apkName": "io.github.lucasterg.asone_16777505_ab1d1da.apk",
+        "hash": "e87126b1984596d1a296844186fbb48656f021bc4f343150ae71e723c94095f5",
+        "hashType": "sha256",
+        "minSdkVersion": 26,
+        "nativecode": [
+          "arm64-v8a",
+          "x86_64"
+        ],
+        "packageName": "io.github.lucasterg.asone",
+        "sig": "ab1d1da42cc4405bbe10c79cbd619a19",
+        "signer": "74b23e2a2688b820b1cb70b47d702f16bc7cfb1f129af377d7fd11a92bf33e3e",
+        "size": 21601714,
+        "targetSdkVersion": 36,
+        "uses-permission": [
+          [
+            "android.permission.INTERNET",
+            null
+          ],
+          [
+            "io.github.lucasterg.asone.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            null
+          ]
+        ],
+        "versionCode": 16777505,
+        "versionName": "0.1.33"
+      }
+    ]
+  }
+}
