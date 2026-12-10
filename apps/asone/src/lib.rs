@@ -82,13 +82,61 @@ pub fn native_options() -> eframe::NativeOptions {
     options
 }
 
-/// Uruchamia aplikację natywną; `files` od razu trafiają do zakładek.
+/// Argumenty uruchomienia desktop/Android: pliki do otwarcia i opcjonalna nazwa produktu (`--name`).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn run_native(options: eframe::NativeOptions, files: Vec<std::path::PathBuf>) -> eframe::Result {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaunchArgs {
+    pub paths: Vec<std::path::PathBuf>,
+    pub name: Option<String>,
+}
+
+/// Parsuje argumenty wiersza poleceń: `--name <nazwa>` / `-n <nazwa>` / `--name=<nazwa>` oraz `--`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn parse_launch_args<I, S>(args: I) -> LaunchArgs
+where
+    I: IntoIterator<Item = S>,
+    S: Into<std::ffi::OsString>,
+{
+    let mut out = LaunchArgs::default();
+    let mut iter = args.into_iter().map(Into::into);
+    let mut stop_flags = false;
+    let mut set_name = |raw: &str| {
+        let clean = app::normalize_clipboard_name(raw);
+        if !clean.is_empty() {
+            out.name = Some(clean);
+        }
+    };
+    while let Some(arg) = iter.next() {
+        if !stop_flags {
+            if arg == "--" {
+                stop_flags = true;
+                continue;
+            }
+            if arg == "--name" || arg == "-n" {
+                if let Some(val) = iter.next() {
+                    set_name(&val.to_string_lossy());
+                }
+                continue;
+            }
+            if let Some(s) = arg.to_str()
+                && let Some(val) = s.strip_prefix("--name=")
+            {
+                set_name(val);
+                continue;
+            }
+        }
+        out.paths.push(std::path::PathBuf::from(arg));
+    }
+    out
+}
+
+/// Uruchamia aplikację natywną; `launch` przekazuje pliki do otwarcia i opcjonalną nazwę produktu.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_native(options: eframe::NativeOptions, launch: LaunchArgs) -> eframe::Result {
     eframe::run_native(
         "asone",
         options,
-        Box::new(|cc| Ok(Box::new(app::AsOneApp::new(cc).with_files(files)))),
+        Box::new(|cc| Ok(Box::new(app::AsOneApp::new(cc).with_launch(launch)))),
     )
 }
 
@@ -106,7 +154,7 @@ fn android_main(android_app: winit::platform::android::activity::AndroidApp) {
     // ginęłyby po zamknięciu aplikacji. Plik w prywatnym katalogu aplikacji.
     options.persistence_path = android_app.internal_data_path().map(|dir| dir.join("app.ron"));
     options.android_app = Some(android_app);
-    if let Err(e) = run_native(options, Vec::new()) {
+    if let Err(e) = run_native(options, LaunchArgs::default()) {
         eprintln!("asone: {e}");
     }
 }
@@ -115,4 +163,44 @@ fn android_main(android_app: winit::platform::android::activity::AndroidApp) {
 #[cfg(target_arch = "wasm32")]
 pub fn start_web() {
     web::start();
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{LaunchArgs, parse_launch_args};
+
+    #[test]
+    fn argumenty_uruchomienia_i_nazwa() {
+        assert_eq!(
+            parse_launch_args(["/a.jpg", "/b.png"]),
+            LaunchArgs { paths: vec![PathBuf::from("/a.jpg"), PathBuf::from("/b.png")], name: None }
+        );
+        assert_eq!(
+            parse_launch_args(["--name", "  Kubek\nASONE  ", "/a.jpg"]),
+            LaunchArgs { paths: vec![PathBuf::from("/a.jpg")], name: Some("Kubek ASONE".into()) }
+        );
+        assert_eq!(
+            parse_launch_args(["-n", "Produkt", "/a.jpg"]),
+            LaunchArgs { paths: vec![PathBuf::from("/a.jpg")], name: Some("Produkt".into()) }
+        );
+        assert_eq!(
+            parse_launch_args(["--name=Pralka-Samsung", "/a.jpg"]),
+            LaunchArgs { paths: vec![PathBuf::from("/a.jpg")], name: Some("Pralka-Samsung".into()) }
+        );
+        // Pusta nazwa ani brakująca wartość na końcu nie ustawiają nazwy; wygrywa ostatnia niepusta.
+        assert_eq!(
+            parse_launch_args(["--name", "Pierwsza", "--name", "   ", "--name", "Druga", "--name"]),
+            LaunchArgs { paths: Vec::new(), name: Some("Druga".into()) }
+        );
+        // Po `--` nawet `--name` lub `-1.jpg` są traktowane jako nazwy plików.
+        assert_eq!(
+            parse_launch_args(["--", "--name", "-n", "-1.jpg"]),
+            LaunchArgs {
+                paths: vec![PathBuf::from("--name"), PathBuf::from("-n"), PathBuf::from("-1.jpg")],
+                name: None,
+            }
+        );
+    }
 }

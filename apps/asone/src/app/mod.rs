@@ -109,7 +109,7 @@ enum HoverPasteDecision {
     AskConfirm(String),
 }
 
-fn normalize_clipboard_name(text: &str) -> String {
+pub(crate) fn normalize_clipboard_name(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -400,13 +400,29 @@ impl AsOneApp {
         app
     }
 
-    /// Pliki z wiersza poleceń / „Otwórz za pomocą”: trafiają na listę i od razu do zakładek.
-    pub fn with_files(mut self, paths: Vec<PathBuf>) -> Self {
-        self.open_paths(paths);
+    /// Pliki z wiersza poleceń / „Otwórz za pomocą” oraz opcjonalna nazwa (`--name`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_launch(mut self, launch: crate::LaunchArgs) -> Self {
+        if let Some(name) = launch.name {
+            self.apply_name(&name);
+        }
+        self.open_paths(launch.paths);
         self
     }
 
+    fn apply_name(&mut self, raw: &str) -> bool {
+        let line = normalize_clipboard_name(raw);
+        if line.is_empty() {
+            return false;
+        }
+        self.base_name = line;
+        self.hover_ignored_clip = None;
+        self.dialogs.paste_confirm = None;
+        true
+    }
+
     /// Pliki i foldery na listę, a zdjęcia od razu do zakładek.
+    #[cfg(not(target_arch = "wasm32"))]
     fn open_paths(&mut self, paths: Vec<PathBuf>) {
         let files = asone_core::imageio::expand_paths(paths);
         if files.is_empty() {
@@ -441,9 +457,12 @@ impl AsOneApp {
             self.toast(t!("Jedno okno programu: {e}", e = error), true);
         }
         let mut any = false;
-        while let Some(paths) = self.instance.try_recv() {
+        while let Some(launch) = self.instance.try_recv() {
             any = true;
-            self.open_paths(paths);
+            if let Some(name) = launch.name {
+                self.apply_name(&name);
+            }
+            self.open_paths(launch.paths);
         }
         if any {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -524,13 +543,8 @@ impl AsOneApp {
 
     fn handle_pasted_text(&mut self, text: String, auto: bool) {
         if !auto {
-            let line = normalize_clipboard_name(&text);
-            if line.is_empty() {
+            if !self.apply_name(&text) {
                 self.toast(t!("Schowek jest pusty"), true);
-            } else {
-                self.base_name = line;
-                self.hover_ignored_clip = None;
-                self.dialogs.paste_confirm = None;
             }
             return;
         }

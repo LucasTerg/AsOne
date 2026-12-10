@@ -6,12 +6,12 @@
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     restore_library_path();
-    let files: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(std::path::PathBuf::from).collect();
-    // Jedno okno programu: gdy działające okno przejęło pliki, nowe nie jest potrzebne.
-    if asone_app::instance::forward(&files) {
+    let launch = asone_app::parse_launch_args(std::env::args_os().skip(1));
+    // Jedno okno programu: gdy działające okno przejęło pliki/nazwę, nowe nie jest potrzebne.
+    if asone_app::instance::forward(&launch) {
         return Ok(());
     }
-    asone_app::run_native(asone_app::native_options(), files)
+    asone_app::run_native(asone_app::native_options(), launch)
 }
 
 /// AppImage: AppRun dopisuje do LD_LIBRARY_PATH katalog z dołączonymi bibliotekami X11. Loader
