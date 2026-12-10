@@ -47,6 +47,8 @@ pub(crate) struct ExportJob {
     entries: Vec<ReportEntry>,
     out_dir: Option<PathBuf>,
     archive_stem: String,
+    started_name: String,
+    started_name_epoch: u64,
 }
 
 pub(crate) struct ExportReport {
@@ -154,6 +156,7 @@ pub struct AsOneApp {
     prefs: PrefsDialog,
 
     base_name: String,
+    name_epoch: u64,
     out_dir: Option<PathBuf>,
     /// Wykrywanie wejścia kursora nad pole „Wklej nazwę” i stan sesji auto-wklejania.
     name_field_hovered: bool,
@@ -344,6 +347,7 @@ impl AsOneApp {
             applied_decorations: None,
             prefs: PrefsDialog::default(),
             base_name: String::new(),
+            name_epoch: 0,
             out_dir: cfg!(target_os = "android").then(|| PathBuf::from(platform::ANDROID_DEFAULT_OUTPUT)),
             name_field_hovered: false,
             window_was_focused: false,
@@ -416,6 +420,7 @@ impl AsOneApp {
             return false;
         }
         self.base_name = line;
+        self.name_epoch = self.name_epoch.wrapping_add(1);
         self.hover_ignored_clip = None;
         self.dialogs.paste_confirm = None;
         true
@@ -829,7 +834,15 @@ impl AsOneApp {
             {
                 let any_saved = job.entries.iter().any(|e| matches!(e, ReportEntry::Saved { .. }));
                 let all_ok = job.entries.iter().all(|e| matches!(e, ReportEntry::Saved { .. }));
-                if self.settings.clear_name_after_export && any_saved && all_ok {
+                if should_clear_name_after_export(
+                    self.settings.clear_name_after_export,
+                    any_saved,
+                    all_ok,
+                    &self.base_name,
+                    &job.started_name,
+                    self.name_epoch,
+                    job.started_name_epoch,
+                ) {
                     self.base_name.clear();
                     self.hover_ignored_clip = None;
                 }
@@ -1365,9 +1378,34 @@ impl eframe::App for AsOneApp {
     }
 }
 
+fn should_clear_name_after_export(
+    enabled: bool,
+    any_saved: bool,
+    all_ok: bool,
+    current_name: &str,
+    started_name: &str,
+    current_epoch: u64,
+    started_epoch: u64,
+) -> bool {
+    enabled && any_saved && all_ok && current_name == started_name && current_epoch == started_epoch
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn czyszczenie_nazwy_po_eksporcie_nie_kasuje_nowej_z_ipc() {
+        // Nazwa bez zmian od startu eksportu i bez błędów → czyści.
+        assert!(should_clear_name_after_export(true, true, true, "Produkt A", "Produkt A", 1, 1));
+        // Użytkownik lub IPC wpisali inną nazwę w trakcie eksportu → zachowuje nową.
+        assert!(!should_clear_name_after_export(true, true, true, "Produkt B", "Produkt A", 2, 1));
+        // Nowe zgłoszenie IPC ustawiło nawet tę samą nazwę (wyższa epoka) → zachowuje.
+        assert!(!should_clear_name_after_export(true, true, true, "Produkt A", "Produkt A", 2, 1));
+        // Błąd eksportu albo wyłączona opcja → zachowuje.
+        assert!(!should_clear_name_after_export(true, true, false, "Produkt A", "Produkt A", 1, 1));
+        assert!(!should_clear_name_after_export(false, true, true, "Produkt A", "Produkt A", 1, 1));
+    }
 
     #[test]
     fn decyzje_auto_wklejania_po_najechaniu() {

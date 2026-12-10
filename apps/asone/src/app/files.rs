@@ -613,7 +613,17 @@ impl AsOneApp {
             let _ = gpu;
             crate::export::start_export(items, settings, ctx.clone())
         };
-        self.export = Some(ExportJob { rx, total, entries: Vec::new(), out_dir, archive_stem });
+        let started_name = self.base_name.clone();
+        let started_name_epoch = self.name_epoch;
+        self.export = Some(ExportJob {
+            rx,
+            total,
+            entries: Vec::new(),
+            out_dir,
+            archive_stem,
+            started_name,
+            started_name_epoch,
+        });
     }
 
     /// „Spakuj do ZIP” z okna raportu: pliki właśnie zapisane.

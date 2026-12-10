@@ -23,6 +23,8 @@ use sha2::{Digest, Sha256};
 
 const INFO_FILE: &str = "instance";
 const ACK: &[u8] = b"asone-ok";
+/// Znacznik wersji handshake potwierdzający obsługę rekordu nazwy (`--name`).
+const PROTO_V2: &str = "v2";
 /// Prefiks rekordu z nazwą produktu w payloadzie IPC (zwykłe ścieżki absolutne nie zaczynają się od SOH).
 const NAME_TAG: u8 = 0x01;
 /// Górna granica wiadomości (lista ścieżek i nazwa) – chroni przed zalaniem pamięci.
@@ -54,14 +56,28 @@ fn forward_via(info: &Path, launch: &crate::LaunchArgs) -> bool {
     let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else { return false };
     let _ = stream.set_read_timeout(Some(TIMEOUT));
     let _ = stream.set_write_timeout(Some(TIMEOUT));
+    let want_v2 = launch
+        .name
+        .as_deref()
+        .is_some_and(|n| !crate::app::normalize_clipboard_name(n).replace('\0', "").is_empty());
     let challenge = new_token();
     let mut reader = BufReader::new(&stream);
     let mut writer = &stream;
-    if writer.write_all(format!("{challenge}\n").as_bytes()).is_err() {
+    let client_hello = if want_v2 {
+        format!("{challenge} {PROTO_V2}\n")
+    } else {
+        format!("{challenge}\n")
+    };
+    if writer.write_all(client_hello.as_bytes()).is_err() {
         return false;
     }
-    // Druga strona musi znać token – inaczej to nie nasze okno i nic więcej nie wysyłamy.
-    if read_line(&mut reader).as_deref() != Some(proof("okno", token, &challenge).as_bytes()) {
+    // Druga strona musi znać token – a przy `--name` dodatkowo potwierdzić obsługę `v2`.
+    let expected_hello = if want_v2 {
+        format!("{} {PROTO_V2}", proof("okno", token, &challenge))
+    } else {
+        proof("okno", token, &challenge)
+    };
+    if read_line(&mut reader).as_deref() != Some(expected_hello.as_bytes()) {
         return false;
     }
     let mut msg = format!("{}\n", proof("start", token, &challenge)).into_bytes();
@@ -201,11 +217,20 @@ impl Server {
                 let _ = stream.set_write_timeout(Some(TIMEOUT));
                 let mut reader = BufReader::new(&stream);
                 let mut writer = &stream;
-                let Some(challenge) = read_line(&mut reader).and_then(|c| String::from_utf8(c).ok()) else { continue };
-                if writer.write_all(format!("{}\n", proof("okno", &token2, &challenge)).as_bytes()).is_err() {
+                let Some(raw_challenge) = read_line(&mut reader).and_then(|c| String::from_utf8(c).ok()) else { continue };
+                let (challenge, is_v2) = match raw_challenge.rsplit_once(' ') {
+                    Some((c, PROTO_V2)) if !c.is_empty() => (c, true),
+                    _ => (raw_challenge.as_str(), false),
+                };
+                let reply = if is_v2 {
+                    format!("{} {PROTO_V2}\n", proof("okno", &token2, challenge))
+                } else {
+                    format!("{}\n", proof("okno", &token2, challenge))
+                };
+                if writer.write_all(reply.as_bytes()).is_err() {
                     continue;
                 }
-                if read_line(&mut reader).as_deref() != Some(proof("start", &token2, &challenge).as_bytes()) {
+                if read_line(&mut reader).as_deref() != Some(proof("start", &token2, challenge).as_bytes()) {
                     continue;
                 }
                 let mut msg = Vec::new();
@@ -383,6 +408,50 @@ mod tests {
         // Po zamknięciu okna plik znika, a kolejne uruchomienie otwiera nowe okno.
         assert!(!info.exists());
         assert!(!forward_via(&info, &launch));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Starszy odbiorca (v0.1.36 bez `v2`) dalej przyjmuje ścieżki, ale przy `--name` nowy proces
+    /// otworzy własne okno zamiast wysyłać rekord `0x01` jako rzekomą ścieżkę.
+    #[test]
+    fn starsze_okno_bez_v2_przyjmuje_sciezki_ale_odrzuca_nazwe() {
+        let dir = std::env::temp_dir().join(format!("asone-instance-legacy-{}", std::process::id()));
+        let info = dir.join(INFO_FILE);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let token = "stary-token".to_string();
+        write_info(&info, listener.local_addr().unwrap().port(), &token).unwrap();
+
+        let legacy_server = std::thread::spawn(move || {
+            let mut received = Vec::new();
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut writer = &stream;
+                let Some(raw) = read_line(&mut reader).and_then(|c| String::from_utf8(c).ok()) else {
+                    continue;
+                };
+                let _ = writer.write_all(format!("{}\n", proof("okno", &token, &raw)).as_bytes());
+                if read_line(&mut reader).as_deref() == Some(proof("start", &token, &raw).as_bytes()) {
+                    let mut msg = Vec::new();
+                    let _ = reader.read_to_end(&mut msg);
+                    let _ = writer.write_all(ACK);
+                    received.push(msg);
+                } else {
+                    received.push(Vec::new());
+                }
+            }
+            received
+        });
+
+        let with_name = crate::LaunchArgs { paths: vec![PathBuf::from("/a.jpg")], name: Some("Produkt".into()) };
+        assert!(!forward_via(&info, &with_name));
+
+        let paths_only = crate::LaunchArgs { paths: vec![PathBuf::from("/a.jpg")], name: None };
+        assert!(forward_via(&info, &paths_only));
+
+        let received = legacy_server.join().unwrap();
+        assert_eq!(received, vec![Vec::new(), b"/a.jpg\0".to_vec()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
