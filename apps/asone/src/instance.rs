@@ -23,7 +23,9 @@ use sha2::{Digest, Sha256};
 
 const INFO_FILE: &str = "instance";
 const ACK: &[u8] = b"asone-ok";
-/// Górna granica wiadomości (lista ścieżek) – chroni przed zalaniem pamięci.
+/// Prefiks rekordu z nazwą produktu w payloadzie IPC (zwykłe ścieżki absolutne nie zaczynają się od SOH).
+const NAME_TAG: u8 = 0x01;
+/// Górna granica wiadomości (lista ścieżek i nazwa) – chroni przed zalaniem pamięci.
 const MAX_MESSAGE: u64 = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -31,18 +33,21 @@ fn info_path() -> Option<PathBuf> {
     eframe::storage_dir("asone").map(|dir| dir.join(INFO_FILE))
 }
 
-/// Wołane w `main` przed otwarciem okna: `true` – działające okno przejęło pliki (lista może być
-/// pusta – wtedy tylko wychodzi na wierzch), więc nowe okno nie jest potrzebne.
-pub fn forward(paths: &[PathBuf]) -> bool {
+/// Wołane w `main` przed otwarciem okna: `true` – działające okno przejęło pliki/nazwę (lista może
+/// być pusta – wtedy okno tylko wychodzi na wierzch), więc nowe okno nie jest potrzebne.
+pub fn forward(launch: &crate::LaunchArgs) -> bool {
     if std::env::var_os(crate::platform::NEW_WINDOW_ENV).is_some() {
         return false;
     }
     let Some(info) = info_path() else { return false };
-    let paths: Vec<PathBuf> = paths.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone())).collect();
-    forward_via(&info, &paths)
+    let abs = crate::LaunchArgs {
+        paths: launch.paths.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone())).collect(),
+        name: launch.name.clone(),
+    };
+    forward_via(&info, &abs)
 }
 
-fn forward_via(info: &Path, paths: &[PathBuf]) -> bool {
+fn forward_via(info: &Path, launch: &crate::LaunchArgs) -> bool {
     let Ok(text) = std::fs::read_to_string(info) else { return false };
     let Some((port, token)) = parse_info(&text) else { return false };
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
@@ -60,7 +65,7 @@ fn forward_via(info: &Path, paths: &[PathBuf]) -> bool {
         return false;
     }
     let mut msg = format!("{}\n", proof("start", token, &challenge)).into_bytes();
-    msg.extend_from_slice(&encode_paths(paths));
+    msg.extend_from_slice(&encode_launch(launch));
     if writer.write_all(&msg).is_err() || stream.shutdown(Shutdown::Write).is_err() {
         return false;
     }
@@ -88,18 +93,37 @@ fn parse_info(text: &str) -> Option<(u16, &str)> {
     (!token.is_empty()).then_some((port.parse().ok()?, token))
 }
 
-/// Ścieżki zakończone bajtem 0.
-fn encode_paths(paths: &[PathBuf]) -> Vec<u8> {
+/// Rekordy rozdzielone bajtem 0; opcjonalna nazwa ma prefiks `NAME_TAG`, pozostałe rekordy to ścieżki.
+fn encode_launch(launch: &crate::LaunchArgs) -> Vec<u8> {
     let mut msg = Vec::new();
-    for p in paths {
+    if let Some(name) = &launch.name {
+        let clean = crate::app::normalize_clipboard_name(name).replace('\0', "");
+        if !clean.is_empty() {
+            msg.push(NAME_TAG);
+            msg.extend_from_slice(clean.as_bytes());
+            msg.push(0);
+        }
+    }
+    for p in &launch.paths {
         msg.extend_from_slice(&path_bytes(p));
         msg.push(0);
     }
     msg
 }
 
-fn decode_paths(msg: &[u8]) -> Vec<PathBuf> {
-    msg.split(|&b| b == 0).filter(|p| !p.is_empty()).map(path_from_bytes).collect()
+fn decode_launch(msg: &[u8]) -> crate::LaunchArgs {
+    let mut out = crate::LaunchArgs::default();
+    for rec in msg.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+        if let Some(name_bytes) = rec.strip_prefix(&[NAME_TAG]) {
+            let clean = crate::app::normalize_clipboard_name(&String::from_utf8_lossy(name_bytes));
+            if !clean.is_empty() {
+                out.name = Some(clean);
+            }
+        } else {
+            out.paths.push(path_from_bytes(rec));
+        }
+    }
+    out
 }
 
 #[cfg(unix)]
@@ -150,7 +174,7 @@ fn write_info(info: &Path, port: u16, token: &str) -> Result<(), String> {
 
 /// Nasłuch działającego okna; zatrzymuje się i sprząta plik `instance` przy `Drop`.
 struct Server {
-    rx: Receiver<Vec<PathBuf>>,
+    rx: Receiver<crate::LaunchArgs>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     port: u16,
@@ -189,7 +213,7 @@ impl Server {
                     continue;
                 }
                 // Potwierdzenie dopiero, gdy pliki są w kolejce okna (inaczej uruchomienie otworzy własne).
-                if tx.send(decode_paths(&msg)).is_ok() {
+                if tx.send(decode_launch(&msg)).is_ok() {
                     ctx.request_repaint();
                     let _ = writer.write_all(ACK);
                 }
@@ -203,7 +227,7 @@ impl Server {
 impl Server {
     /// Zatrzymuje przyjmowanie zgłoszeń i czeka na wątek (najwyżej czas obsługi jednego zgłoszenia),
     /// a potem oddaje to, co już przyjęto – potwierdzone pliki nie przepadają.
-    fn shutdown(mut self) -> Vec<Vec<PathBuf>> {
+    fn shutdown(mut self) -> Vec<crate::LaunchArgs> {
         self.stop_accepting();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -235,7 +259,7 @@ impl Drop for Server {
 pub struct InstanceState {
     server: Option<Server>,
     /// Pliki przyjęte tuż przed zatrzymaniem nasłuchu – jeszcze do otwarcia.
-    leftover: Vec<Vec<PathBuf>>,
+    leftover: Vec<crate::LaunchArgs>,
     /// Nie udało się uruchomić nasłuchu – bez ponawiania w każdej klatce (do zmiany opcji).
     failed: bool,
 }
@@ -266,8 +290,8 @@ impl InstanceState {
         }
     }
 
-    /// Pliki z kolejnego uruchomienia (po jednej paczce).
-    pub fn try_recv(&mut self) -> Option<Vec<PathBuf>> {
+    /// Pliki i nazwa z kolejnego uruchomienia (po jednej paczce).
+    pub fn try_recv(&mut self) -> Option<crate::LaunchArgs> {
         if !self.leftover.is_empty() {
             return Some(self.leftover.remove(0));
         }
@@ -282,8 +306,17 @@ mod tests {
     #[test]
     fn sciezki_i_plik_okna() {
         let paths = vec![PathBuf::from("/zdjęcia/Kubek ASONE.jpg"), PathBuf::from("/a/b.png")];
-        assert_eq!(decode_paths(&encode_paths(&paths)), paths);
-        assert_eq!(decode_paths(b""), Vec::<PathBuf>::new());
+        let full = crate::LaunchArgs { paths: paths.clone(), name: Some("Kubek ASONE".into()) };
+        assert_eq!(decode_launch(&encode_launch(&full)), full);
+
+        let only_name = crate::LaunchArgs { paths: Vec::new(), name: Some("Same zdjęcia".into()) };
+        assert_eq!(decode_launch(&encode_launch(&only_name)), only_name);
+
+        // Wsteczna zgodność ze starym formatem samych ścieżek rozdzielonych bajtem 0.
+        let legacy = b"/zdj\xc4\x99cia/Kubek ASONE.jpg\0/a/b.png\0";
+        assert_eq!(decode_launch(legacy), crate::LaunchArgs { paths: paths.clone(), name: None });
+        assert_eq!(decode_launch(b""), crate::LaunchArgs::default());
+
         assert_eq!(parse_info("4567 tok\n"), Some((4567, "tok")));
         assert_eq!(parse_info("bez-portu"), None);
         assert_eq!(parse_info("12 "), None);
@@ -293,7 +326,7 @@ mod tests {
         assert_eq!(proof("okno", "t", "c").len(), 64);
     }
 
-    /// Obcy program na porcie z pliku `instance`: nie zna tokenu, więc nie dostaje ścieżek.
+    /// Obcy program na porcie z pliku `instance`: nie zna tokenu, więc nie dostaje ani ścieżek, ani nazwy.
     #[test]
     fn obcy_program_nie_dostaje_sciezek() {
         let dir = std::env::temp_dir().join(format!("asone-instance-obcy-{}", std::process::id()));
@@ -310,7 +343,11 @@ mod tests {
             let _ = reader.read_to_end(&mut rest);
             rest
         });
-        assert!(!forward_via(&info, &[PathBuf::from("/tajne/zdjecie.jpg")]));
+        let launch = crate::LaunchArgs {
+            paths: vec![PathBuf::from("/tajne/zdjecie.jpg")],
+            name: Some("Tajna nazwa".into()),
+        };
+        assert!(!forward_via(&info, &launch));
         let rest = spy.join().unwrap();
         assert!(rest.is_empty(), "obcy dostał: {:?}", String::from_utf8_lossy(&rest));
         let _ = std::fs::remove_dir_all(&dir);
@@ -320,29 +357,32 @@ mod tests {
     fn pliki_trafiaja_do_dzialajacego_okna() {
         let dir = std::env::temp_dir().join(format!("asone-instance-{}", std::process::id()));
         let info = dir.join(INFO_FILE);
-        // Bez działającego okna – nikt nie przejmuje plików.
-        assert!(!forward_via(&info, &[PathBuf::from("/x.jpg")]));
+        let launch = crate::LaunchArgs {
+            paths: vec![PathBuf::from("/x.jpg"), PathBuf::from("/folder")],
+            name: Some("Pralka Samsung".into()),
+        };
+        // Bez działającego okna – nikt nie przejmuje plików ani nazwy.
+        assert!(!forward_via(&info, &launch));
 
         let server = Server::start(info.clone(), egui::Context::default()).unwrap();
-        let paths = vec![PathBuf::from("/x.jpg"), PathBuf::from("/folder")];
-        assert!(forward_via(&info, &paths));
-        assert_eq!(server.rx.recv_timeout(Duration::from_secs(3)).unwrap(), paths);
+        assert!(forward_via(&info, &launch));
+        assert_eq!(server.rx.recv_timeout(Duration::from_secs(3)).unwrap(), launch);
 
         // Zły token (np. plik po innym oknie) – bez potwierdzenia.
         std::fs::write(&info, format!("{} inny-token\n", server.port)).unwrap();
-        assert!(!forward_via(&info, &paths));
+        assert!(!forward_via(&info, &launch));
         write_info(&info, server.port, &server.token).unwrap();
 
-        // Zatrzymanie nasłuchu oddaje pliki przyjęte, a jeszcze nieodebrane.
-        assert!(forward_via(&info, &paths));
+        // Zatrzymanie nasłuchu oddaje paczki przyjęte, a jeszcze nieodebrane.
+        assert!(forward_via(&info, &launch));
         let mut state = InstanceState { server: Some(server), ..Default::default() };
         assert_eq!(state.sync(false, &egui::Context::default()), None);
-        assert_eq!(state.try_recv(), Some(paths.clone()));
+        assert_eq!(state.try_recv(), Some(launch.clone()));
         assert_eq!(state.try_recv(), None);
 
         // Po zamknięciu okna plik znika, a kolejne uruchomienie otwiera nowe okno.
         assert!(!info.exists());
-        assert!(!forward_via(&info, &paths));
+        assert!(!forward_via(&info, &launch));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
