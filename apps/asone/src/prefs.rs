@@ -166,6 +166,14 @@ impl PrefsDialog {
     }
 }
 
+/// Okno zastępcze czeka na zamknięcie starszego okna AsOne (Jedno okno programu) – tylko desktop.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use crate::instance::waiting_for_older_window;
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn waiting_for_older_window() -> bool {
+    false
+}
+
 fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.label(label);
     add(ui);
@@ -286,11 +294,23 @@ fn interface_page(ui: &mut Ui, s: &mut Settings) {
         });
         if crate::platform::CAN_SINGLE_INSTANCE {
             row(ui, "", |ui| {
-                ui.checkbox(&mut s.single_instance, t!("Jedno okno programu"))
-                    .on_hover_text(t!(
-                        "Zdjęcia otwierane z menedżera plików (np. „Otwórz za pomocą” w Dolphinie), gdy AsOne już działa, \
-                         trafiają do otwartego okna zamiast do nowego. Wyłączone – każde otwarcie to osobne okno."
-                    ));
+                ui.vertical(|ui| {
+                    ui.checkbox(&mut s.single_instance, t!("Jedno okno programu"))
+                        .on_hover_text(t!(
+                            "Zdjęcia otwierane z menedżera plików (np. „Otwórz za pomocą” w Dolphinie), gdy AsOne już działa, \
+                             trafiają do otwartego okna zamiast do nowego. Wyłączone – każde otwarcie to osobne okno."
+                        ));
+                    if s.single_instance && waiting_for_older_window() {
+                        ui.colored_label(
+                            theme::p().text_dim,
+                            RichText::new(t!(
+                                "Działa starsza wersja AsOne bez obsługi nazwy produktu – otwierane pliki trafiają jeszcze do niej. \
+                                 To okno przejmie je samo, gdy tamto zostanie zamknięte."
+                            ))
+                            .small(),
+                        );
+                    }
+                });
             });
         }
         row(ui, t!("Pasek menu"), |ui| {

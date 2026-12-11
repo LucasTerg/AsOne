@@ -16,7 +16,7 @@ use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Receiver;
 use sha2::{Digest, Sha256};
@@ -30,9 +30,18 @@ const NAME_TAG: u8 = 0x01;
 /// Górna granica wiadomości (lista ścieżek i nazwa) – chroni przed zalaniem pamięci.
 const MAX_MESSAGE: u64 = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(3);
+/// Jak często okno zastępcze sprawdza, czy starsze okno nadal nasłuchuje.
+const OWNER_PROBE_INTERVAL: Duration = Duration::from_secs(3);
 
-/// Gdy działające starsze okno odrzuciło handshake `v2`, nowe okno zastępcze nie nadpisuje jego pliku `instance`.
+/// Gdy działające starsze okno odrzuciło handshake `v2`, nowe okno zastępcze nie nadpisuje jego pliku
+/// `instance` – dopóki tamto nasłuchuje. Potem przejmuje rolę (zob. [`InstanceState::sync`]).
 static FALLBACK_WINDOW: AtomicBool = AtomicBool::new(false);
+
+/// Okno zastępcze czeka, aż starsze okno (bez obsługi nazwy) przestanie odbierać pliki – Preferencje
+/// pokazują wtedy, dlaczego otwierane pliki trafiają jeszcze tam.
+pub fn waiting_for_older_window() -> bool {
+    FALLBACK_WINDOW.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ForwardOutcome {
@@ -132,6 +141,22 @@ fn read_line(reader: &mut impl BufRead) -> Option<Vec<u8>> {
     let mut line = Vec::new();
     reader.take(256).read_until(b'\n', &mut line).ok()?;
     (line.pop() == Some(b'\n')).then_some(line)
+}
+
+/// Czy plik `instance` wskazuje na działający nasłuch. Połączenie bez wyzwania jest od razu zamykane,
+/// więc odbiorca czyta koniec strumienia i wraca do `accept` – nie opóźnia to przekazywania plików.
+/// Plik, którego nie da się odczytać z innego powodu niż brak, traktujemy jak zajęty.
+fn registered_window_alive(info: &Path) -> bool {
+    let text = match std::fs::read_to_string(info) {
+        Ok(text) => text,
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+    };
+    let Some((port, _)) = parse_info(&text) else { return false };
+    TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_millis(200))
+        .map(|stream| {
+            let _ = stream.shutdown(Shutdown::Both);
+        })
+        .is_ok()
 }
 
 fn parse_info(text: &str) -> Option<(u16, &str)> {
@@ -317,8 +342,11 @@ pub struct InstanceState {
     leftover: Vec<crate::LaunchArgs>,
     /// Nie udało się uruchomić nasłuchu – bez ponawiania w każdej klatce (do zmiany opcji).
     failed: bool,
-    /// Okno zastępcze po odmowie `v2` ze starszej instancji – nie rejestruje pliku `instance`.
+    /// Okno zastępcze po odmowie `v2` ze starszej instancji – nie rejestruje pliku `instance`,
+    /// dopóki starsze okno nasłuchuje.
     standalone: bool,
+    /// Ostatnie sprawdzenie, czy starsze okno nadal nasłuchuje (okno zastępcze).
+    last_probe: Option<Instant>,
 }
 
 impl Default for InstanceState {
@@ -328,6 +356,7 @@ impl Default for InstanceState {
             leftover: Vec::new(),
             failed: false,
             standalone: FALLBACK_WINDOW.load(Ordering::Relaxed),
+            last_probe: None,
         }
     }
 }
@@ -335,8 +364,26 @@ impl Default for InstanceState {
 impl InstanceState {
     /// Uruchamia albo zatrzymuje nasłuch według opcji. Zwraca błąd (raz), gdy nasłuch nie wystartował.
     pub fn sync(&mut self, enabled: bool, ctx: &egui::Context) -> Option<String> {
+        self.sync_at(info_path, enabled, ctx)
+    }
+
+    /// [`Self::sync`] z plikiem `instance` podanym z zewnątrz (testy – bez katalogu danych AsOne).
+    /// Ścieżka jest liczona tylko wtedy, gdy jest potrzebna (nie w każdej klatce).
+    fn sync_at(&mut self, info: impl FnOnce() -> Option<PathBuf>, enabled: bool, ctx: &egui::Context) -> Option<String> {
         if self.standalone {
-            return None;
+            // Okno zastępcze: plik `instance` należy do starszego okna. Gdy ono przestanie nasłuchiwać
+            // (zamknięte – plik usunięty – albo port nie odpowiada), to okno przejmuje rolę bez
+            // ponownego uruchamiania AsOne. Przy wyłączonej opcji nie ma czego przejmować.
+            if !enabled || !self.probe_due(ctx) {
+                return None;
+            }
+            let path = info()?;
+            if registered_window_alive(&path) {
+                return None;
+            }
+            self.standalone = false;
+            FALLBACK_WINDOW.store(false, Ordering::Relaxed);
+            return self.start_server(Some(path), ctx);
         }
         if !enabled {
             if let Some(server) = self.server.take() {
@@ -348,7 +395,11 @@ impl InstanceState {
         if self.server.is_some() || self.failed {
             return None;
         }
-        let started = info_path().ok_or_else(|| t!("brak katalogu danych").to_string()).and_then(|info| Server::start(info, ctx.clone()));
+        self.start_server(info(), ctx)
+    }
+
+    fn start_server(&mut self, info: Option<PathBuf>, ctx: &egui::Context) -> Option<String> {
+        let started = info.ok_or_else(|| t!("brak katalogu danych").to_string()).and_then(|info| Server::start(info, ctx.clone()));
         match started {
             Ok(server) => {
                 self.server = Some(server);
@@ -359,6 +410,20 @@ impl InstanceState {
                 Some(e)
             }
         }
+    }
+
+    /// Okno zastępcze: czy minęło [`OWNER_PROBE_INTERVAL`] od ostatniego sprawdzenia starszego okna.
+    /// Prosi też o odświeżenie na czas następnego sprawdzenia – bezczynne okno (bez klatek) i tak
+    /// przejmie rolę, zanim użytkownik otworzy kolejny plik.
+    fn probe_due(&mut self, ctx: &egui::Context) -> bool {
+        let wait = self.last_probe.map_or(Duration::ZERO, |t| OWNER_PROBE_INTERVAL.saturating_sub(t.elapsed()));
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
+            return false;
+        }
+        self.last_probe = Some(Instant::now());
+        ctx.request_repaint_after(OWNER_PROBE_INTERVAL);
+        true
     }
 
     /// Pliki i nazwa z kolejnego uruchomienia (po jednej paczce).
@@ -470,7 +535,8 @@ mod tests {
 
         let legacy_server = std::thread::spawn(move || {
             let mut received = Vec::new();
-            for _ in 0..2 {
+            // Trzy połączenia: odrzucona nazwa, sprawdzenie z okna zastępczego (bez wyzwania), same ścieżki.
+            for _ in 0..3 {
                 let (stream, _) = listener.accept().unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                 let mut reader = BufReader::new(&stream);
@@ -494,9 +560,11 @@ mod tests {
         let with_name = crate::LaunchArgs { paths: vec![PathBuf::from("/a.jpg")], name: Some("Produkt".into()) };
         assert_eq!(forward_via(&info, &with_name), ForwardOutcome::IncompatibleInstance);
 
+        // Okno zastępcze nie przejmuje pliku, dopóki starsze okno nasłuchuje.
         let mut fallback = InstanceState { standalone: true, ..Default::default() };
-        assert_eq!(fallback.sync(true, &egui::Context::default()), None);
+        assert_eq!(fallback.sync_at(|| Some(info.clone()), true, &egui::Context::default()), None);
         assert!(fallback.server.is_none());
+        assert!(fallback.standalone);
         assert_eq!(std::fs::read_to_string(&info).unwrap(), format!("{port} stary-token\n"));
 
         let paths_only = crate::LaunchArgs { paths: vec![PathBuf::from("/a.jpg")], name: None };
@@ -504,6 +572,47 @@ mod tests {
 
         let received = legacy_server.join().unwrap();
         assert_eq!(received, vec![Vec::new(), b"/a.jpg\0".to_vec()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Po zamknięciu starszego okna okno zastępcze przejmuje rolę bez ponownego uruchamiania AsOne:
+    /// rejestruje własny plik `instance`, a kolejne uruchomienia z nazwą trafiają już do niego.
+    #[test]
+    fn okno_zastepcze_przejmuje_role_po_zamknieciu_starszego() {
+        let dir = std::env::temp_dir().join(format!("asone-instance-takeover-{}", std::process::id()));
+        let info = dir.join(INFO_FILE);
+        let ctx = egui::Context::default();
+        assert!(!registered_window_alive(&info), "brak pliku – nikt nie nasłuchuje");
+
+        let old_window = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let old_port = old_window.local_addr().unwrap().port();
+        write_info(&info, old_port, "stary-token").unwrap();
+
+        let mut fallback = InstanceState { standalone: true, ..Default::default() };
+        // Wyłączona opcja – nic do przejmowania.
+        assert_eq!(fallback.sync_at(|| Some(info.clone()), false, &ctx), None);
+        assert!(fallback.standalone);
+        // Starsze okno nasłuchuje – plik zostaje jego.
+        assert_eq!(fallback.sync_at(|| Some(info.clone()), true, &ctx), None);
+        assert!(fallback.standalone && fallback.server.is_none());
+        // Kolejne sprawdzenie dopiero po OWNER_PROBE_INTERVAL.
+        drop(old_window);
+        assert_eq!(fallback.sync_at(|| Some(info.clone()), true, &ctx), None);
+        assert!(fallback.standalone);
+
+        // Starsze okno zniknęło bez sprzątania (port nie odpowiada) – okno zastępcze przejmuje rolę.
+        fallback.last_probe = None;
+        assert_eq!(fallback.sync_at(|| Some(info.clone()), true, &ctx), None);
+        assert!(!fallback.standalone);
+        let server = fallback.server.as_ref().expect("nasłuch po przejęciu");
+        assert_eq!(parse_info(&std::fs::read_to_string(&info).unwrap()), Some((server.port, server.token.as_str())));
+
+        let launch = crate::LaunchArgs { paths: vec![PathBuf::from("/b.jpg")], name: Some("Produkt".into()) };
+        assert_eq!(forward_via(&info, &launch), ForwardOutcome::Forwarded);
+        assert_eq!(server.rx.recv_timeout(Duration::from_secs(3)).unwrap(), launch);
+
+        drop(fallback);
+        assert!(!info.exists(), "zamknięte okno sprząta swój plik");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
