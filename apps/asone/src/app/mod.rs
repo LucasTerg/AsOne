@@ -414,13 +414,17 @@ impl AsOneApp {
         self
     }
 
+    pub(super) fn bump_name_epoch(&mut self) {
+        self.name_epoch = self.name_epoch.wrapping_add(1);
+    }
+
     fn apply_name(&mut self, raw: &str) -> bool {
         let line = normalize_clipboard_name(raw);
         if line.is_empty() {
             return false;
         }
         self.base_name = line;
-        self.name_epoch = self.name_epoch.wrapping_add(1);
+        self.bump_name_epoch();
         self.hover_ignored_clip = None;
         self.dialogs.paste_confirm = None;
         true
@@ -489,7 +493,10 @@ impl AsOneApp {
                 }
                 Event::Clipboard(text) => self.pickers.inject(PickerEvent::Pasted { text, auto: false }),
                 Event::Text(text) => match self.text_target {
-                    platform::TextTarget::Name => self.base_name = text.trim().to_string(),
+                    platform::TextTarget::Name => {
+                        self.base_name = text.trim().to_string();
+                        self.bump_name_epoch();
+                    }
                     platform::TextTarget::AiPrompt => self.ai_prompt = text.trim().to_string(),
                     target => self.prefs.set_text(target, text),
                 },
@@ -560,6 +567,7 @@ impl AsOneApp {
             HoverPasteDecision::Ignore => {}
             HoverPasteDecision::PasteDirectly(line) => {
                 self.base_name = line;
+                self.bump_name_epoch();
                 self.hover_ignored_clip = None;
                 self.toast(t!("Wklejono nazwę ze schowka"), false);
             }
@@ -844,6 +852,7 @@ impl AsOneApp {
                     job.started_name_epoch,
                 ) {
                     self.base_name.clear();
+                    self.bump_name_epoch();
                     self.hover_ignored_clip = None;
                 }
                 self.report = Some(ExportReport {

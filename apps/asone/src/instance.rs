@@ -31,6 +31,16 @@ const NAME_TAG: u8 = 0x01;
 const MAX_MESSAGE: u64 = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(3);
 
+/// Gdy działające starsze okno odrzuciło handshake `v2`, nowe okno zastępcze nie nadpisuje jego pliku `instance`.
+static FALLBACK_WINDOW: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ForwardOutcome {
+    Forwarded,
+    NotForwarded,
+    IncompatibleInstance,
+}
+
 fn info_path() -> Option<PathBuf> {
     eframe::storage_dir("asone").map(|dir| dir.join(INFO_FILE))
 }
@@ -46,14 +56,23 @@ pub fn forward(launch: &crate::LaunchArgs) -> bool {
         paths: launch.paths.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone())).collect(),
         name: launch.name.clone(),
     };
-    forward_via(&info, &abs)
+    match forward_via(&info, &abs) {
+        ForwardOutcome::Forwarded => true,
+        ForwardOutcome::IncompatibleInstance => {
+            FALLBACK_WINDOW.store(true, Ordering::Relaxed);
+            false
+        }
+        ForwardOutcome::NotForwarded => false,
+    }
 }
 
-fn forward_via(info: &Path, launch: &crate::LaunchArgs) -> bool {
-    let Ok(text) = std::fs::read_to_string(info) else { return false };
-    let Some((port, token)) = parse_info(&text) else { return false };
+fn forward_via(info: &Path, launch: &crate::LaunchArgs) -> ForwardOutcome {
+    let Ok(text) = std::fs::read_to_string(info) else { return ForwardOutcome::NotForwarded };
+    let Some((port, token)) = parse_info(&text) else { return ForwardOutcome::NotForwarded };
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else { return false };
+    let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else {
+        return ForwardOutcome::NotForwarded;
+    };
     let _ = stream.set_read_timeout(Some(TIMEOUT));
     let _ = stream.set_write_timeout(Some(TIMEOUT));
     let want_v2 = launch
@@ -69,25 +88,37 @@ fn forward_via(info: &Path, launch: &crate::LaunchArgs) -> bool {
         format!("{challenge}\n")
     };
     if writer.write_all(client_hello.as_bytes()).is_err() {
-        return false;
+        return ForwardOutcome::NotForwarded;
     }
     // Druga strona musi znać token – a przy `--name` dodatkowo potwierdzić obsługę `v2`.
-    let expected_hello = if want_v2 {
-        format!("{} {PROTO_V2}", proof("okno", token, &challenge))
-    } else {
-        proof("okno", token, &challenge)
+    let v1_proof = proof("okno", token, &challenge);
+    let Some(line) = read_line(&mut reader) else {
+        return ForwardOutcome::NotForwarded;
     };
-    if read_line(&mut reader).as_deref() != Some(expected_hello.as_bytes()) {
-        return false;
+    if want_v2 {
+        let expected_v2 = format!("{v1_proof} {PROTO_V2}");
+        let legacy_v1 = proof("okno", token, &format!("{challenge} {PROTO_V2}"));
+        if line == legacy_v1.as_bytes() {
+            return ForwardOutcome::IncompatibleInstance;
+        }
+        if line != expected_v2.as_bytes() {
+            return ForwardOutcome::NotForwarded;
+        }
+    } else if line != v1_proof.as_bytes() {
+        return ForwardOutcome::NotForwarded;
     }
     let mut msg = format!("{}\n", proof("start", token, &challenge)).into_bytes();
     msg.extend_from_slice(&encode_launch(launch));
     if writer.write_all(&msg).is_err() || stream.shutdown(Shutdown::Write).is_err() {
-        return false;
+        return ForwardOutcome::NotForwarded;
     }
     let mut ack = Vec::new();
     let _ = reader.take(ACK.len() as u64).read_to_end(&mut ack);
-    ack == ACK
+    if ack == ACK {
+        ForwardOutcome::Forwarded
+    } else {
+        ForwardOutcome::NotForwarded
+    }
 }
 
 /// Skrót SHA-256 (hex) roli, tokenu i wyzwania – dowód znajomości tokenu bez jego ujawniania.
@@ -280,18 +311,33 @@ impl Drop for Server {
 }
 
 /// Stan opcji „Jedno okno programu” w działającym oknie.
-#[derive(Default)]
 pub struct InstanceState {
     server: Option<Server>,
     /// Pliki przyjęte tuż przed zatrzymaniem nasłuchu – jeszcze do otwarcia.
     leftover: Vec<crate::LaunchArgs>,
     /// Nie udało się uruchomić nasłuchu – bez ponawiania w każdej klatce (do zmiany opcji).
     failed: bool,
+    /// Okno zastępcze po odmowie `v2` ze starszej instancji – nie rejestruje pliku `instance`.
+    standalone: bool,
+}
+
+impl Default for InstanceState {
+    fn default() -> Self {
+        Self {
+            server: None,
+            leftover: Vec::new(),
+            failed: false,
+            standalone: FALLBACK_WINDOW.load(Ordering::Relaxed),
+        }
+    }
 }
 
 impl InstanceState {
     /// Uruchamia albo zatrzymuje nasłuch według opcji. Zwraca błąd (raz), gdy nasłuch nie wystartował.
     pub fn sync(&mut self, enabled: bool, ctx: &egui::Context) -> Option<String> {
+        if self.standalone {
+            return None;
+        }
         if !enabled {
             if let Some(server) = self.server.take() {
                 self.leftover.extend(server.shutdown());
@@ -372,7 +418,7 @@ mod tests {
             paths: vec![PathBuf::from("/tajne/zdjecie.jpg")],
             name: Some("Tajna nazwa".into()),
         };
-        assert!(!forward_via(&info, &launch));
+        assert_eq!(forward_via(&info, &launch), ForwardOutcome::NotForwarded);
         let rest = spy.join().unwrap();
         assert!(rest.is_empty(), "obcy dostał: {:?}", String::from_utf8_lossy(&rest));
         let _ = std::fs::remove_dir_all(&dir);
@@ -387,19 +433,19 @@ mod tests {
             name: Some("Pralka Samsung".into()),
         };
         // Bez działającego okna – nikt nie przejmuje plików ani nazwy.
-        assert!(!forward_via(&info, &launch));
+        assert_eq!(forward_via(&info, &launch), ForwardOutcome::NotForwarded);
 
         let server = Server::start(info.clone(), egui::Context::default()).unwrap();
-        assert!(forward_via(&info, &launch));
+        assert_eq!(forward_via(&info, &launch), ForwardOutcome::Forwarded);
         assert_eq!(server.rx.recv_timeout(Duration::from_secs(3)).unwrap(), launch);
 
         // Zły token (np. plik po innym oknie) – bez potwierdzenia.
         std::fs::write(&info, format!("{} inny-token\n", server.port)).unwrap();
-        assert!(!forward_via(&info, &launch));
+        assert_eq!(forward_via(&info, &launch), ForwardOutcome::NotForwarded);
         write_info(&info, server.port, &server.token).unwrap();
 
         // Zatrzymanie nasłuchu oddaje paczki przyjęte, a jeszcze nieodebrane.
-        assert!(forward_via(&info, &launch));
+        assert_eq!(forward_via(&info, &launch), ForwardOutcome::Forwarded);
         let mut state = InstanceState { server: Some(server), ..Default::default() };
         assert_eq!(state.sync(false, &egui::Context::default()), None);
         assert_eq!(state.try_recv(), Some(launch.clone()));
@@ -407,19 +453,20 @@ mod tests {
 
         // Po zamknięciu okna plik znika, a kolejne uruchomienie otwiera nowe okno.
         assert!(!info.exists());
-        assert!(!forward_via(&info, &launch));
+        assert_eq!(forward_via(&info, &launch), ForwardOutcome::NotForwarded);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Starszy odbiorca (v0.1.36 bez `v2`) dalej przyjmuje ścieżki, ale przy `--name` nowy proces
-    /// otworzy własne okno zamiast wysyłać rekord `0x01` jako rzekomą ścieżkę.
+    /// otworzy własne okno zamiast wysyłać rekord `0x01` jako rzekomą ścieżkę i nie przejmuje pliku `instance`.
     #[test]
     fn starsze_okno_bez_v2_przyjmuje_sciezki_ale_odrzuca_nazwe() {
         let dir = std::env::temp_dir().join(format!("asone-instance-legacy-{}", std::process::id()));
         let info = dir.join(INFO_FILE);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
         let token = "stary-token".to_string();
-        write_info(&info, listener.local_addr().unwrap().port(), &token).unwrap();
+        write_info(&info, port, &token).unwrap();
 
         let legacy_server = std::thread::spawn(move || {
             let mut received = Vec::new();
@@ -445,10 +492,15 @@ mod tests {
         });
 
         let with_name = crate::LaunchArgs { paths: vec![PathBuf::from("/a.jpg")], name: Some("Produkt".into()) };
-        assert!(!forward_via(&info, &with_name));
+        assert_eq!(forward_via(&info, &with_name), ForwardOutcome::IncompatibleInstance);
+
+        let mut fallback = InstanceState { standalone: true, ..Default::default() };
+        assert_eq!(fallback.sync(true, &egui::Context::default()), None);
+        assert!(fallback.server.is_none());
+        assert_eq!(std::fs::read_to_string(&info).unwrap(), format!("{port} stary-token\n"));
 
         let paths_only = crate::LaunchArgs { paths: vec![PathBuf::from("/a.jpg")], name: None };
-        assert!(forward_via(&info, &paths_only));
+        assert_eq!(forward_via(&info, &paths_only), ForwardOutcome::Forwarded);
 
         let received = legacy_server.join().unwrap();
         assert_eq!(received, vec![Vec::new(), b"/a.jpg\0".to_vec()]);
