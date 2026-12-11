@@ -29,7 +29,11 @@ import com.google.androidgamesdk.GameActivity
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Powłoka AsOne na Androida. Interfejs rysuje Rust (egui + wgpu w libasone_app.so);
@@ -287,19 +291,19 @@ class AsOneActivity : GameActivity() {
     }
 
     /**
-     * „Udostępnij” to wejście dla dowolnej aplikacji, więc z limitami: najwyżej [SHARE_MAX_IMAGES]
-     * zdjęć, [SHARE_MAX_IMAGE_BYTES] na zdjęcie i [SHARE_MAX_TOTAL_BYTES] łącznie. Zdjęcia ponad
-     * limit liczą się jako nieodczytane.
+     * „Udostępnij” to wejście dla dowolnej aplikacji, więc z limitami: najwyżej [SHARE_MAX_IMAGES] zdjęć,
+     * [SHARE_MAX_IMAGE_BYTES] na zdjęcie i [SHARE_MAX_TOTAL_BYTES] łącznie – liczą się wszystkie odczytane
+     * bajty, także pliku odrzuconego jako za duży. Po wyczerpaniu limitu albo po zawieszonym odczycie
+     * reszta liczy się jako nieodczytana.
      */
     private fun readShared(uris: List<Uri>, text: String) {
+        val budget = AtomicLong(SHARE_MAX_TOTAL_BYTES)
         var ok = 0
-        var budget = SHARE_MAX_TOTAL_BYTES
         for (uri in uris.take(SHARE_MAX_IMAGES)) {
-            val read = sendImage(uri, requireImage = true, maxBytes = minOf(SHARE_MAX_IMAGE_BYTES, budget))
-            if (read >= 0) {
-                ok++
-                budget -= read
-            }
+            if (budget.get() <= 0) break
+            val result = fetchAndSend(uri, requireImage = true, maxBytes = SHARE_MAX_IMAGE_BYTES, budget = budget)
+            if (result == Read.OK) ok++
+            if (result == Read.STALLED) break
         }
         nativeOnShared(text, uris.size, ok, uris.size - ok)
     }
@@ -307,31 +311,113 @@ class AsOneActivity : GameActivity() {
     private fun readPicked(uris: List<Uri>) {
         var ok = 0
         for (uri in uris) {
-            if (sendImage(uri, requireImage = false) >= 0) ok++
+            val result = fetchAndSend(uri, requireImage = false)
+            if (result == Read.OK) ok++
+            if (result == Read.STALLED) break
         }
         nativeOnPickFinished(ok, uris.size - ok)
     }
 
-    /**
-     * Jedno zdjęcie od dostawcy treści → Rust ([nativeOnImagePicked]); liczba bajtów albo -1, gdy nie dało
-     * się go odczytać. `requireImage`: plik o typie innym niż obraz (np. film) jest pomijany bez czytania.
-     * `maxBytes`: większy plik to błąd – odczyt kończy się na limicie, bez wczytywania reszty.
-     */
-    private fun sendImage(uri: Uri, requireImage: Boolean, maxBytes: Long = Long.MAX_VALUE): Long = try {
-        if (requireImage) {
-            val type = contentResolver.getType(uri)
-            if (type != null && !type.startsWith("image/")) error("nie zdjęcie: $type")
+    private fun readFolder(tree: Uri) {
+        // Lista plików też pochodzi od dostawcy treści – z tym samym limitem czasu.
+        val listed = withReadTimeout { listFolderImages(tree) }
+        if (listed !is Timed.Done) {
+            nativeOnPickFinished(0, 1)
+            return
         }
-        val name = displayName(uri) ?: uri.lastPathSegment ?: "zdjecie.jpg"
-        val bytes = contentResolver.openInputStream(uri)?.use { readLimited(it, maxBytes) } ?: error("brak danych")
-        nativeOnImagePicked(name, bytes)
-        bytes.size.toLong()
-    } catch (e: Exception) {
-        -1L
+        val items = listed.value
+        var ok = 0
+        for ((name, uri) in items) {
+            val result = fetchAndSend(uri, requireImage = false, name = name)
+            if (result == Read.OK) ok++
+            if (result == Read.STALLED) break
+        }
+        nativeOnPickFinished(ok, items.size - ok)
     }
 
-    private fun readLimited(input: InputStream, maxBytes: Long): ByteArray {
-        if (maxBytes == Long.MAX_VALUE) return input.readBytes()
+    /** Obrazy z folderu (bez podfolderów), według nazwy. */
+    private fun listFolderImages(tree: Uri): List<Pair<String, Uri>> {
+        val items = mutableListOf<Pair<String, Uri>>()
+        val parent = DocumentsContract.getTreeDocumentId(tree)
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
+        val columns = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+        contentResolver.query(children, columns, null, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                val mime = c.getString(2) ?: continue
+                if (!mime.startsWith("image/")) continue
+                items += (c.getString(1) ?: "zdjecie.jpg") to DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
+            }
+        }
+        return items.sortedBy { it.first.lowercase() }
+    }
+
+    private enum class Read { OK, FAILED, STALLED }
+
+    /**
+     * Jedno zdjęcie od dostawcy treści → Rust ([nativeOnImagePicked]). Odczyt idzie w osobnym wątku
+     * z limitem czasu ([withReadTimeout]), a do Rusta wysyła zawsze wątek [reader]: zdjęcie porzuconego
+     * odczytu nie trafi do następnego. `requireImage`: plik innego typu (np. film) pomijany bez czytania;
+     * `maxBytes`, `budget`: limity bajtów ([readLimited]).
+     */
+    private fun fetchAndSend(
+        uri: Uri,
+        requireImage: Boolean,
+        name: String? = null,
+        maxBytes: Long = Long.MAX_VALUE,
+        budget: AtomicLong? = null,
+    ): Read {
+        val read = withReadTimeout {
+            if (requireImage) {
+                val type = contentResolver.getType(uri)
+                if (type != null && !type.startsWith("image/")) error("nie zdjęcie: $type")
+            }
+            val fileName = name ?: displayName(uri) ?: uri.lastPathSegment ?: "zdjecie.jpg"
+            val bytes = contentResolver.openInputStream(uri)?.use { readLimited(it, maxBytes, budget) } ?: error("brak danych")
+            fileName to bytes
+        }
+        return when (read) {
+            is Timed.Done -> {
+                nativeOnImagePicked(read.value.first, read.value.second)
+                Read.OK
+            }
+            Timed.Failed -> Read.FAILED
+            Timed.TimedOut -> Read.STALLED
+        }
+    }
+
+    private sealed interface Timed<out T> {
+        data class Done<T>(val value: T) : Timed<T>
+        object Failed : Timed<Nothing>
+        object TimedOut : Timed<Nothing>
+    }
+
+    /**
+     * `block` w osobnym wątku, najwyżej [READ_TIMEOUT_MS]. Dostawca treści (np. plik w chmurze) może
+     * przestać wysyłać dane bez błędu – wtedy odczyt jest porzucany, a kolejka [reader] idzie dalej.
+     */
+    private fun <T> withReadTimeout(block: () -> T): Timed<T> {
+        val task = fetchers.submit(Callable { block() })
+        return try {
+            Timed.Done(task.get(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+        } catch (e: TimeoutException) {
+            task.cancel(true)
+            Timed.TimedOut
+        } catch (e: Exception) {
+            Timed.Failed
+        }
+    }
+
+    /**
+     * Cały strumień, najwyżej `maxBytes`. `budget` (łączny limit kilku plików) zmniejsza się o każdy
+     * odczytany kawałek – także pliku, który potem okaże się za duży. Po przekroczeniu któregoś limitu
+     * odczyt kończy się błędem, bez czytania reszty.
+     */
+    private fun readLimited(input: InputStream, maxBytes: Long, budget: AtomicLong?): ByteArray {
+        if (maxBytes == Long.MAX_VALUE && budget == null) return input.readBytes()
         val out = ByteArrayOutputStream()
         val buf = ByteArray(64 * 1024)
         var total = 0L
@@ -339,45 +425,11 @@ class AsOneActivity : GameActivity() {
             val n = input.read(buf)
             if (n < 0) break
             total += n
-            if (total > maxBytes) error("plik ponad limit")
+            val left = budget?.addAndGet(-n.toLong()) ?: Long.MAX_VALUE
+            if (total > maxBytes || left < 0) error("plik ponad limit")
             out.write(buf, 0, n)
         }
         return out.toByteArray()
-    }
-
-    private fun readFolder(tree: Uri) {
-        var ok = 0
-        var failed = 0
-        val items = mutableListOf<Pair<String, Uri>>()
-        try {
-            val parent = DocumentsContract.getTreeDocumentId(tree)
-            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
-            val columns = arrayOf(
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE,
-            )
-            contentResolver.query(children, columns, null, null, null)?.use { c ->
-                while (c.moveToNext()) {
-                    val mime = c.getString(2) ?: continue
-                    if (!mime.startsWith("image/")) continue
-                    items += (c.getString(1) ?: "zdjecie.jpg") to DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
-                }
-            }
-        } catch (e: Exception) {
-            failed++
-        }
-        items.sortBy { it.first.lowercase() }
-        for ((name, uri) in items) {
-            try {
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("brak danych")
-                nativeOnImagePicked(name, bytes)
-                ok++
-            } catch (e: Exception) {
-                failed++
-            }
-        }
-        nativeOnPickFinished(ok, failed)
     }
 
     private fun displayName(uri: Uri): String? =
@@ -392,6 +444,12 @@ class AsOneActivity : GameActivity() {
          * [nativeOnShared]); dwa odczyty naraz pomieszałyby zdjęcia między sobą.
          */
         private val reader = Executors.newSingleThreadExecutor()
+
+        /** Wątki pojedynczych odczytów (zob. [withReadTimeout]); zawieszony zostaje porzucony. */
+        private val fetchers = Executors.newCachedThreadPool { task -> Thread(task, "AsOne-odczyt").apply { isDaemon = true } }
+
+        /** Najdłuższy odczyt jednego zdjęcia albo listy plików folderu. */
+        private const val READ_TIMEOUT_MS = 120_000L
 
         private const val SHARE_MAX_IMAGES = 100
         private const val SHARE_MAX_IMAGE_BYTES = 128L * 1024 * 1024
