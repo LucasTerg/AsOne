@@ -63,6 +63,9 @@ impl AsOneApp {
                         .hint_text(t!("np.: Nazwa-MARKA-Model"))
                         .desired_width(210.0),
                 );
+                if field.changed() {
+                    self.bump_name_epoch();
+                }
                 // Desktop: opcjonalne auto-wklejanie ze schowka przy wejściu kursora na pole.
                 let hovered = field.hovered();
                 let window_focused = ui.input(|i| i.focused);
@@ -98,11 +101,13 @@ impl AsOneApp {
                     }
                     if ui.button(t!("Wytnij")).clicked() {
                         ui.ctx().copy_text(std::mem::take(&mut self.base_name));
+                        self.bump_name_epoch();
                         self.hover_ignored_clip = None;
                         ui.close();
                     }
                     if ui.button(t!("Wyczyść")).clicked() {
                         self.base_name.clear();
+                        self.bump_name_epoch();
                         self.hover_ignored_clip = None;
                         ui.close();
                     }
@@ -125,6 +130,7 @@ impl AsOneApp {
                 }
                 if !self.base_name.is_empty() && ui.small_button("×").on_hover_text(t!("Wyczyść")).clicked() {
                     self.base_name.clear();
+                    self.bump_name_epoch();
                     self.hover_ignored_clip = None;
                 }
                 ui.label(t!("Start nr:"));
@@ -461,6 +467,7 @@ impl AsOneApp {
                     self.auto_paste_paused_session = true;
                 }
                 self.base_name = dlg.proposed.trim().to_string();
+                self.bump_name_epoch();
                 self.hover_ignored_clip = None;
             } else if reject || !open {
                 if dlg.pause_session {
