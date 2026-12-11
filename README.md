@@ -156,7 +156,9 @@ folder, prawy przycisk – „Usuń z ostatnich”. Przyciski i widok listy plik
 Szczegóły, rozmiar, nazwy) są w osobnej zakładce **Opcje listy** – nad listą, do przeciągnięcia
 w inne miejsce. Na telefonie (Android) ekran startowy to tylko dwa duże przyciski – Dodaj zdjęcia
 i Dodaj folder (systemowe okno folderu) – a lista, opcje i zdjęcia są zakładkami na jednym pasku,
-na całą szerokość ekranu.
+na całą szerokość ekranu. Zdjęcia można też wysłać z innej aplikacji: **Udostępnij → AsOne**
+(Galeria, przeglądarka, komunikator); tekst zaznaczony na stronie i udostępniony tak samo trafia do
+pola nazwy.
 
 **Narzędzia AI** (panel narzędzi, zakładki – każde narzędzie można wyłączyć w Preferencjach, wtedy
 znika z panelu i z menu zdjęcia):
@@ -251,7 +253,7 @@ Funkcja `nasm` włącza wstawki SIMD (szybsza kompresja), jeśli `nasm` jest zai
 | **FreeBSD** | jak Linux | Vulkan (Mesa), X11/Wayland. |
 | **Windows** (x86_64, ARM64) | jak wyżej (MSVC) | DirectX 12 / Vulkan; ARM64 = laptopy ze Snapdragonem. |
 | **macOS** (Apple Silicon, Intel) | jak wyżej (Xcode CLT) | Metal. |
-| **Android** | `android/` (Gradle, powłoka Kotlin na GameActivity) + `libasone_app.so` z `cargo ndk`; lokalnie `packaging/android/build-local.sh` (Podman) | Zdjęcia z systemowego okna wyboru (Galeria, Pliki), zapis do Galerii (`Pictures/AsOne`), nazwa przez okno z klawiaturą systemową, „Wklej” ze schowka; interfejs omija zegar, pasek gestów i wycięcie aparatu. Modele AI lokalnie, na procesorze: RMBG-1.4, LaMa, waifu2x (RMBG-2.0 – za duży na telefon); RMBG-3.0 (fal.ai) i edycja przez Replicate – online. |
+| **Android** | `android/` (Gradle, powłoka Kotlin na GameActivity) + `libasone_app.so` z `cargo ndk`; lokalnie `packaging/android/build-local.sh` (Podman) | Zdjęcia z systemowego okna wyboru (Galeria, Pliki) i z „Udostępnij → AsOne” (zdjęcia, zaznaczona nazwa produktu), zapis do Galerii (`Pictures/AsOne`), nazwa przez okno z klawiaturą systemową, „Wklej” ze schowka; interfejs omija zegar, pasek gestów i wycięcie aparatu. Modele AI lokalnie, na procesorze: RMBG-1.4, LaMa, waifu2x (RMBG-2.0 – za duży na telefon); RMBG-3.0 (fal.ai) i edycja przez Replicate – online. |
 | **Przeglądarka (wasm)** | `cd apps/asone && trunk serve --release` | WebGPU lub WebGL2. Pliki wrzuca się przeciąganiem / przyciskiem, wyniki trafiają do „Pobranych”. Kompresja: `jpeg-encoder` (MozJPEG to kod C). |
 | **ChromeOS** | wersja **Linux** w „Środowisku programistycznym Linux” (Crostini) albo wersja przeglądarkowa | Osobny build nie jest potrzebny. W Crostini działa pełna wersja (D&D, foldery); bez akceleracji Vulkan `wgpu` przełącza się na OpenGL. Na Chromebookach ARM – target `aarch64-unknown-linux-gnu`. APK z Androida też zadziała, ale wersja Linux jest wygodniejsza. |
 

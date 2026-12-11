@@ -442,9 +442,15 @@ impl AsOneApp {
         if files.is_empty() {
             return;
         }
-        let sources: Vec<ImageSource> = files.into_iter().map(ImageSource::Path).collect();
+        self.open_sources(files.into_iter().map(ImageSource::Path).collect(), 0);
+    }
+
+    /// Zdjęcia na listę i od razu do zakładek – pliki z uruchomienia albo z „Udostępnij → AsOne”
+    /// (Android). `skipped` – ilu nie udało się odczytać (do komunikatu).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_sources(&mut self, sources: Vec<ImageSource>, skipped: usize) {
         let keys: Vec<String> = sources.iter().map(ImageSource::key).collect();
-        self.add_sources(sources, 0);
+        self.add_sources(sources, skipped);
         // Także zdjęcia, które już były na liście (np. po zamknięciu zakładki) – open_doc
         // tylko aktywuje istniejącą zakładkę, bez duplikatu.
         // Klucz ścieżki to `canonicalize` (zapytanie do dysku) – liczony raz na zdjęcie z listy,
@@ -492,6 +498,22 @@ impl AsOneApp {
                 Event::PickFinished { failed, .. } => {
                     let picked = std::mem::take(&mut self.android_picked);
                     self.pickers.inject(PickerEvent::Files(picked, failed));
+                }
+                Event::Shared { text, given, ok, failed } => {
+                    if given > 0 {
+                        // Od razu w zakładce – także gdy na liście są już inne zdjęcia.
+                        let picked = std::mem::take(&mut self.android_picked);
+                        self.open_sources(picked, failed);
+                    }
+                    match shared_text(&text, given, ok) {
+                        SharedText::Name(name) => {
+                            self.apply_name(&name);
+                        }
+                        SharedText::LinkOnly => {
+                            self.toast(t!("Udostępniono tylko adres strony – zaznacz na stronie nazwę produktu i udostępnij ją"), false)
+                        }
+                        SharedText::Ignore => {}
+                    }
                 }
                 Event::Clipboard(text) => self.pickers.inject(PickerEvent::Pasted { text, auto: false }),
                 Event::Text(text) => match self.text_target {
@@ -1414,9 +1436,73 @@ fn launch_name_applies(paths_given: bool, files: &[PathBuf]) -> bool {
     !paths_given || files.iter().any(|f| f.is_file())
 }
 
+/// Co zrobić z tekstem z „Udostępnij → AsOne” (Android).
+#[cfg(any(target_os = "android", test))]
+#[derive(Debug, PartialEq)]
+enum SharedText {
+    /// Nazwa produktu do pola nazwy.
+    Name(String),
+    /// Sam adres strony (przycisk „Udostępnij” w przeglądarce) – podpowiedź zamiast nazwy.
+    LinkOnly,
+    Ignore,
+}
+
+/// Tekst z „Udostępnij → AsOne”: zaznaczona na stronie nazwa produktu, czasem z adresem strony
+/// (przeglądarki dopisują link do zaznaczenia i biorą tekst w cudzysłów). Adresy są pomijane.
+/// Jak przy `--name` ([`launch_name_applies`]): gdy udostępniono zdjęcia, a żadnego nie udało się
+/// wczytać, nazwa pracy nad zdjęciami otwartymi wcześniej się nie zmienia.
+#[cfg(any(target_os = "android", test))]
+fn shared_text(text: &str, images_given: usize, images_ok: usize) -> SharedText {
+    if images_given > 0 && images_ok == 0 {
+        return SharedText::Ignore;
+    }
+    let is_link = |word: &str| {
+        let w = word.to_ascii_lowercase();
+        w.starts_with("http://") || w.starts_with("https://")
+    };
+    let words: Vec<&str> = text.split_whitespace().filter(|w| !is_link(w)).collect();
+    let mut name = words.join(" ");
+    // Cudzysłów wokół całego tekstu (nie pojedynczy znak, np. cale w „Monitor 27"”).
+    for (open, close) in [('"', '"'), ('„', '”'), ('“', '”'), ('«', '»')] {
+        if let Some(inner) = name.strip_prefix(open).and_then(|n| n.strip_suffix(close)) {
+            name = inner.trim().to_string();
+            break;
+        }
+    }
+    if !name.is_empty() {
+        SharedText::Name(name)
+    } else if images_given == 0 && text.split_whitespace().any(is_link) {
+        SharedText::LinkOnly
+    } else {
+        SharedText::Ignore
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tekst_z_udostepnij() {
+        use SharedText::*;
+        let name = |s: &str| Name(s.to_string());
+        // Zaznaczony tekst – sam albo z linkiem do zaznaczenia, w cudzysłowie.
+        assert_eq!(shared_text("  Kubek   ASONE Classic\n", 0, 0), name("Kubek ASONE Classic"));
+        assert_eq!(shared_text("\"Kubek ASONE Classic\"\nhttps://sklep.pl/kubek#:~:text=Kubek", 0, 0), name("Kubek ASONE Classic"));
+        assert_eq!(shared_text("„Kubek ASONE” https://sklep.pl/k", 0, 0), name("Kubek ASONE"));
+        // Cudzysłów, który jest częścią nazwy, zostaje.
+        assert_eq!(shared_text("Monitor 27\"", 0, 0), name("Monitor 27\""));
+        assert_eq!(shared_text("\"Monitor 27\"\"", 0, 0), name("Monitor 27\""));
+        // Sam adres strony.
+        assert_eq!(shared_text("https://sklep.pl/kubek", 0, 0), LinkOnly);
+        assert_eq!(shared_text("HTTPS://SKLEP.PL", 0, 0), LinkOnly);
+        // Zdjęcie z adresem strony (bez podpowiedzi) i zdjęcie bez tekstu.
+        assert_eq!(shared_text("https://sklep.pl/kubek", 1, 1), Ignore);
+        assert_eq!(shared_text("", 2, 2), Ignore);
+        // Zdjęcia z nazwą: choć jedno wczytane – nazwa; żadne – nazwa bez zmian.
+        assert_eq!(shared_text("Kubek ASONE", 2, 1), name("Kubek ASONE"));
+        assert_eq!(shared_text("Kubek ASONE", 2, 0), Ignore);
+    }
 
     #[test]
     fn nazwa_z_uruchomienia_tylko_gdy_otwiera_sie_zdjecie() {
