@@ -13,8 +13,8 @@ use jni::sys::jint;
 
 /// Zdarzenie z powłoki Kotlin, odbierane w pętli aplikacji.
 pub enum Event {
-    /// Jedno wybrane zdjęcie (nazwa pliku, zawartość).
-    Picked(String, Vec<u8>),
+    /// Jedno wybrane albo udostępnione zdjęcie (skrót zawartości już policzony – w wątku odczytu).
+    Picked(crate::platform::ImageSource),
     /// Koniec wyboru: ile wczytano, ilu nie udało się odczytać.
     PickFinished { ok: usize, failed: usize },
     /// Koniec „Udostępnij → AsOne”: tekst (nazwa produktu, adres strony albo pusty), ile zdjęć
@@ -84,7 +84,7 @@ pub extern "system" fn Java_io_github_lucasterg_asone_AsOneActivity_nativeOnImag
 ) {
     let name: String = env.get_string(&name).map(Into::into).unwrap_or_else(|_| "zdjecie.jpg".into());
     if let Ok(data) = env.convert_byte_array(&bytes) {
-        push(Event::Picked(name, data));
+        push(Event::Picked(crate::platform::ImageSource::from_bytes(name, data)));
     }
 }
 

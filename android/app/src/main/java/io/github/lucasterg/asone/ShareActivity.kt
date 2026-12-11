@@ -3,6 +3,7 @@ package io.github.lucasterg.asone
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import java.util.UUID
 
 /**
  * „Udostępnij → AsOne”: przekazuje zgłoszenie do [AsOneActivity] i od razu się zamyka (bez okna).
@@ -21,8 +22,15 @@ class ShareActivity : Activity() {
             // Bez flag nadawcy (CLEAR_TASK, MULTIPLE_TASK, NEW_DOCUMENT…). Dostęp do zdjęć (content://)
             // przechodzi dalej razem z ClipData – EXTRA_STREAM system przenosi do niej sam.
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
+            putExtra(EXTRA_FORWARD, FORWARD_TOKEN)
         }
         startActivity(forward)
         finish()
+    }
+
+    companion object {
+        /** Znacznik zgłoszenia przekazanego przez tę aktywność – losowy w każdym procesie AsOne. */
+        internal val FORWARD_TOKEN: String = UUID.randomUUID().toString()
+        internal const val EXTRA_FORWARD = "io.github.lucasterg.asone.extra.FORWARD"
     }
 }

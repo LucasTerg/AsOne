@@ -26,7 +26,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.androidgamesdk.GameActivity
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.util.concurrent.Executors
 
 /**
  * Powłoka AsOne na Androida. Interfejs rysuje Rust (egui + wgpu w libasone_app.so);
@@ -42,13 +45,13 @@ class AsOneActivity : GameActivity() {
     private val openImages =
         registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             // Odczyt poza wątkiem UI – zdjęcia mogą mieć po kilkanaście MB.
-            Thread { readPicked(uris) }.start()
+            reader.execute { readPicked(uris) }
         }
 
     private val openFolder =
         registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
             // Odczyt poza wątkiem UI – w folderze może być wiele dużych zdjęć.
-            if (tree != null) Thread { readFolder(tree) }.start()
+            if (tree != null) reader.execute { readFolder(tree) }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -255,10 +258,16 @@ class AsOneActivity : GameActivity() {
     private fun handleShare(intent: Intent?) {
         val action = intent?.action ?: return
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
-        val uris = sharedUris(intent, action)
-        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: ""
+        val (uris, text) = try {
+            // Tylko zgłoszenia przekazane przez ShareActivity (bez flag nadawcy) – inna aplikacja może
+            // wskazać tę aktywność wprost, z pominięciem pośrednika.
+            if (intent.getStringExtra(ShareActivity.EXTRA_FORWARD) != ShareActivity.FORWARD_TOKEN) return
+            sharedUris(intent, action) to (intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: "")
+        } catch (e: Exception) {
+            return // nieczytelne dodatki zgłoszenia od innej aplikacji
+        }
         // Odczyt poza wątkiem UI – jak przy wyborze zdjęć.
-        Thread { readShared(uris, text) }.start()
+        reader.execute { readShared(uris, text) }
     }
 
     private fun sharedUris(intent: Intent, action: String): List<Uri> {
@@ -277,10 +286,20 @@ class AsOneActivity : GameActivity() {
         return uris.distinct()
     }
 
+    /**
+     * „Udostępnij” to wejście dla dowolnej aplikacji, więc z limitami: najwyżej [SHARE_MAX_IMAGES]
+     * zdjęć, [SHARE_MAX_IMAGE_BYTES] na zdjęcie i [SHARE_MAX_TOTAL_BYTES] łącznie. Zdjęcia ponad
+     * limit liczą się jako nieodczytane.
+     */
     private fun readShared(uris: List<Uri>, text: String) {
         var ok = 0
-        for (uri in uris) {
-            if (sendImage(uri, requireImage = true)) ok++
+        var budget = SHARE_MAX_TOTAL_BYTES
+        for (uri in uris.take(SHARE_MAX_IMAGES)) {
+            val read = sendImage(uri, requireImage = true, maxBytes = minOf(SHARE_MAX_IMAGE_BYTES, budget))
+            if (read >= 0) {
+                ok++
+                budget -= read
+            }
         }
         nativeOnShared(text, uris.size, ok, uris.size - ok)
     }
@@ -288,26 +307,42 @@ class AsOneActivity : GameActivity() {
     private fun readPicked(uris: List<Uri>) {
         var ok = 0
         for (uri in uris) {
-            if (sendImage(uri, requireImage = false)) ok++
+            if (sendImage(uri, requireImage = false) >= 0) ok++
         }
         nativeOnPickFinished(ok, uris.size - ok)
     }
 
     /**
-     * Jedno zdjęcie od dostawcy treści → Rust ([nativeOnImagePicked]); `false`, gdy nie dało się go
-     * odczytać. `requireImage`: plik o typie innym niż obraz (np. film) jest pomijany bez czytania.
+     * Jedno zdjęcie od dostawcy treści → Rust ([nativeOnImagePicked]); liczba bajtów albo -1, gdy nie dało
+     * się go odczytać. `requireImage`: plik o typie innym niż obraz (np. film) jest pomijany bez czytania.
+     * `maxBytes`: większy plik to błąd – odczyt kończy się na limicie, bez wczytywania reszty.
      */
-    private fun sendImage(uri: Uri, requireImage: Boolean): Boolean = try {
+    private fun sendImage(uri: Uri, requireImage: Boolean, maxBytes: Long = Long.MAX_VALUE): Long = try {
         if (requireImage) {
             val type = contentResolver.getType(uri)
             if (type != null && !type.startsWith("image/")) error("nie zdjęcie: $type")
         }
         val name = displayName(uri) ?: uri.lastPathSegment ?: "zdjecie.jpg"
-        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("brak danych")
+        val bytes = contentResolver.openInputStream(uri)?.use { readLimited(it, maxBytes) } ?: error("brak danych")
         nativeOnImagePicked(name, bytes)
-        true
+        bytes.size.toLong()
     } catch (e: Exception) {
-        false
+        -1L
+    }
+
+    private fun readLimited(input: InputStream, maxBytes: Long): ByteArray {
+        if (maxBytes == Long.MAX_VALUE) return input.readBytes()
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) error("plik ponad limit")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     private fun readFolder(tree: Uri) {
@@ -349,6 +384,19 @@ class AsOneActivity : GameActivity() {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         }
+
+    companion object {
+        /**
+         * Odczyty zdjęć (wybór zdjęć, folder, „Udostępnij”) – po kolei, w jednym wątku. Rust zbiera
+         * zdjęcia z [nativeOnImagePicked] do zakończenia odczytu ([nativeOnPickFinished] albo
+         * [nativeOnShared]); dwa odczyty naraz pomieszałyby zdjęcia między sobą.
+         */
+        private val reader = Executors.newSingleThreadExecutor()
+
+        private const val SHARE_MAX_IMAGES = 100
+        private const val SHARE_MAX_IMAGE_BYTES = 128L * 1024 * 1024
+        private const val SHARE_MAX_TOTAL_BYTES = 512L * 1024 * 1024
+    }
 
     // ---- Rust (apps/asone/src/android.rs) ----------------------------------------------------
 
