@@ -1,8 +1,8 @@
 //! Android: most do powłoki Kotlin (`android/app/src/main/java/io/github/lucasterg/asone/AsOneActivity.kt`,
 //! GameActivity).
 //!
-//! Kotlin → Rust (`nativeOn*`): marginesy pasków systemowych, wybrane zdjęcia (bajty z okna systemowego),
-//! tekst ze schowka, tekst z okna edycji nazwy. Rust → Kotlin (metody aktywności przez JNI):
+//! Kotlin → Rust (`nativeOn*`): marginesy pasków systemowych, wybrane i udostępnione zdjęcia (bajty
+//! od dostawcy treści), udostępniony tekst, tekst ze schowka, tekst z okna edycji nazwy. Rust → Kotlin (metody aktywności przez JNI):
 //! okno wyboru zdjęć, schowek, okno edycji tekstu, kolor ikon paska stanu, zapis JPG do Galerii.
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -17,6 +17,9 @@ pub enum Event {
     Picked(String, Vec<u8>),
     /// Koniec wyboru: ile wczytano, ilu nie udało się odczytać.
     PickFinished { ok: usize, failed: usize },
+    /// Koniec „Udostępnij → AsOne”: tekst (nazwa produktu, adres strony albo pusty), ile zdjęć
+    /// udostępniono, ile wczytano (wcześniej jako [`Event::Picked`]), ilu nie udało się odczytać.
+    Shared { text: String, given: usize, ok: usize, failed: usize },
     /// Tekst ze schowka (przycisk „Wklej”).
     Clipboard(String),
     /// Tekst zatwierdzony w oknie edycji nazwy.
@@ -93,6 +96,20 @@ pub extern "system" fn Java_io_github_lucasterg_asone_AsOneActivity_nativeOnPick
     failed: jint,
 ) {
     push(Event::PickFinished { ok: ok.max(0) as usize, failed: failed.max(0) as usize });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_lucasterg_asone_AsOneActivity_nativeOnShared(
+    mut env: JNIEnv,
+    _this: JObject,
+    text: JString,
+    given: jint,
+    ok: jint,
+    failed: jint,
+) {
+    let text: String = env.get_string(&text).map(Into::into).unwrap_or_default();
+    let count = |n: jint| n.max(0) as usize;
+    push(Event::Shared { text, given: count(given), ok: count(ok), failed: count(failed) });
 }
 
 #[unsafe(no_mangle)]

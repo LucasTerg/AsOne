@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +21,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import androidx.core.content.IntentCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -29,7 +31,7 @@ import java.io.File
 /**
  * Powłoka AsOne na Androida. Interfejs rysuje Rust (egui + wgpu w libasone_app.so);
  * Kotlin dostarcza to, czego natywna aktywność nie ma: marginesy pasków systemowych,
- * okno wyboru zdjęć, schowek, klawiaturę (okno edycji tekstu) i zapis do Galerii.
+ * okno wyboru zdjęć, „Udostępnij → AsOne”, schowek, klawiaturę (okno edycji tekstu) i zapis do Galerii.
  *
  * Metody publiczne wywołuje Rust przez JNI (`apps/asone/src/android.rs`) – z dowolnego wątku.
  */
@@ -70,6 +72,16 @@ class AsOneActivity : GameActivity() {
         }
         super.onCreate(savedInstanceState)
         installInsetsListener()
+        // Uruchomienie z „Udostępnij”. Po odtworzeniu aktywności (savedInstanceState) to samo
+        // zgłoszenie wróciłoby drugi raz – zdjęcia byłyby na liście podwójnie.
+        if (savedInstanceState == null) handleShare(intent)
+    }
+
+    // launchMode="singleTask": przy działającym AsOne kolejne „Udostępnij” (przez ShareActivity) trafia tutaj.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShare(intent)
     }
 
     private fun installInsetsListener() {
@@ -236,20 +248,66 @@ class AsOneActivity : GameActivity() {
 
     // ---- Pomocnicze ------------------------------------------------------------------------
 
-    private fun readPicked(uris: List<Uri>) {
-        var ok = 0
-        var failed = 0
-        for (uri in uris) {
-            try {
-                val name = displayName(uri) ?: uri.lastPathSegment ?: "zdjecie.jpg"
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("brak danych")
-                nativeOnImagePicked(name, bytes)
-                ok++
-            } catch (e: Exception) {
-                failed++
+    /**
+     * „Udostępnij → AsOne” (z przeglądarki, Galerii, komunikatora): zdjęcia – jedno albo kilka –
+     * i tekst, czyli nazwa produktu zaznaczona na stronie. Co zrobić z tekstem, decyduje Rust.
+     */
+    private fun handleShare(intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        val uris = sharedUris(intent, action)
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: ""
+        // Odczyt poza wątkiem UI – jak przy wyborze zdjęć.
+        Thread { readShared(uris, text) }.start()
+    }
+
+    private fun sharedUris(intent: Intent, action: String): List<Uri> {
+        val uris = mutableListOf<Uri>()
+        if (action == Intent.ACTION_SEND_MULTIPLE) {
+            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { uris += it }
+        } else {
+            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { uris += it }
+        }
+        // Część aplikacji podaje zdjęcia tylko w ClipData.
+        if (uris.isEmpty()) {
+            intent.clipData?.let { clip ->
+                for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris += it }
             }
         }
-        nativeOnPickFinished(ok, failed)
+        return uris.distinct()
+    }
+
+    private fun readShared(uris: List<Uri>, text: String) {
+        var ok = 0
+        for (uri in uris) {
+            if (sendImage(uri, requireImage = true)) ok++
+        }
+        nativeOnShared(text, uris.size, ok, uris.size - ok)
+    }
+
+    private fun readPicked(uris: List<Uri>) {
+        var ok = 0
+        for (uri in uris) {
+            if (sendImage(uri, requireImage = false)) ok++
+        }
+        nativeOnPickFinished(ok, uris.size - ok)
+    }
+
+    /**
+     * Jedno zdjęcie od dostawcy treści → Rust ([nativeOnImagePicked]); `false`, gdy nie dało się go
+     * odczytać. `requireImage`: plik o typie innym niż obraz (np. film) jest pomijany bez czytania.
+     */
+    private fun sendImage(uri: Uri, requireImage: Boolean): Boolean = try {
+        if (requireImage) {
+            val type = contentResolver.getType(uri)
+            if (type != null && !type.startsWith("image/")) error("nie zdjęcie: $type")
+        }
+        val name = displayName(uri) ?: uri.lastPathSegment ?: "zdjecie.jpg"
+        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("brak danych")
+        nativeOnImagePicked(name, bytes)
+        true
+    } catch (e: Exception) {
+        false
     }
 
     private fun readFolder(tree: Uri) {
@@ -297,6 +355,7 @@ class AsOneActivity : GameActivity() {
     private external fun nativeOnInsets(left: Int, top: Int, right: Int, bottom: Int)
     private external fun nativeOnImagePicked(name: String, bytes: ByteArray)
     private external fun nativeOnPickFinished(ok: Int, failed: Int)
+    private external fun nativeOnShared(text: String, given: Int, ok: Int, failed: Int)
     private external fun nativeOnClipboardText(text: String)
     private external fun nativeOnTextEntered(text: String)
 }

@@ -5,6 +5,7 @@
 #[rustfmt::skip]
 pub static EN: &[(&str, &str)] = &[
     ("Jak w systemie", "Same as system"),
+    ("Udostępniono tylko adres strony – zaznacz na stronie nazwę produktu i udostępnij ją", "Only the page address was shared – select the product name on the page and share it"),
     ("Dodaj zdjęcia…", "Add photos…"),
     ("Dodaj folder…", "Add folder…"),
     ("Zapisz z zakładek", "Save from tabs"),
