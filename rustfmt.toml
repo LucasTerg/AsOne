@@ -1,0 +1,4 @@
+# Formatowanie: `cargo fmt` (CI sprawdza `cargo fmt --check`).
+# Szerokość i heurystyki dobrane tak, by jak najmniej zmieniać dotychczasowy styl kodu.
+max_width = 140
+use_small_heuristics = "Max"

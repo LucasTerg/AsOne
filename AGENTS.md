@@ -38,8 +38,9 @@ sprawdzenie aktualizacji z wyłącznikiem w Preferencjach).
 
 ## Pull requesty
 
-- Każdy PR przechodzi automatyczną kontrolę (`.github/workflows/pr.yml`: testy, clippy, WASM,
-  znane luki w zależnościach) i recenzję CodeRabbit – uwagi poprawiać w tym samym PR.
+- Każdy PR przechodzi automatyczną kontrolę (`.github/workflows/pr.yml`: formatowanie, testy, clippy,
+  WASM, znane luki w zależnościach) i recenzję CodeRabbit – uwagi poprawiać w tym samym PR.
+- Przed commitem `cargo fmt` (ustawienia w `rustfmt.toml`; CI sprawdza `cargo fmt --all --check`).
 - Nowe teksty interfejsu w `t!("…")` muszą mieć tłumaczenie w `apps/asone/src/i18n/en.rs`.
 - Nowe opcje w ustawieniach domyślnie wyłączone; stare pliki ustawień muszą się nadal wczytywać.
 - Nazwy plików zachowują wielkość liter wpisanej nazwy (wzór Nazwa-MARKA-Model).

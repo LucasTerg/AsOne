@@ -1,6 +1,8 @@
 //! Angielskie odpowiedniki napisów interfejsu: (tekst polski z kodu, tekst angielski).
 //! Wartości w `{…}` muszą się zgadzać (sprawdza test w `i18n`).
 
+// Jedna para (polski, angielski) w linii – łatwiej porównać i przeszukać.
+#[rustfmt::skip]
 pub static EN: &[(&str, &str)] = &[
     ("Jak w systemie", "Same as system"),
     ("Dodaj zdjęcia…", "Add photos…"),

@@ -4,6 +4,8 @@
 //! (np. nazwy pliku), `{0}`, `{1}`… w angielskim wstawiają je po kolei. Bardziej szczegółowe wzorce
 //! muszą stać przed ogólnymi; test pilnuje, żeby każdy wpis nadal występował w rdzeniu.
 
+// Jedna para (polski, angielski) w linii – łatwiej porównać i przeszukać.
+#[rustfmt::skip]
 pub static EN_CORE: &[(&str, &str)] = &[
     // --- Eksport (finish.rs, batch.rs, jpeg.rs) ---
     ("{} bezstratnie: zmniejszono {}×{} → {}×{} (limit {}){}", "{0} lossless: downscaled {1}×{2} → {3}×{4} (limit {5}){6}"),
