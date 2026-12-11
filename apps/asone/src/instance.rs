@@ -84,18 +84,11 @@ fn forward_via(info: &Path, launch: &crate::LaunchArgs) -> ForwardOutcome {
     };
     let _ = stream.set_read_timeout(Some(TIMEOUT));
     let _ = stream.set_write_timeout(Some(TIMEOUT));
-    let want_v2 = launch
-        .name
-        .as_deref()
-        .is_some_and(|n| !crate::app::normalize_clipboard_name(n).replace('\0', "").is_empty());
+    let want_v2 = launch.name.as_deref().is_some_and(|n| !crate::app::normalize_clipboard_name(n).replace('\0', "").is_empty());
     let challenge = new_token();
     let mut reader = BufReader::new(&stream);
     let mut writer = &stream;
-    let client_hello = if want_v2 {
-        format!("{challenge} {PROTO_V2}\n")
-    } else {
-        format!("{challenge}\n")
-    };
+    let client_hello = if want_v2 { format!("{challenge} {PROTO_V2}\n") } else { format!("{challenge}\n") };
     if writer.write_all(client_hello.as_bytes()).is_err() {
         return ForwardOutcome::NotForwarded;
     }
@@ -123,16 +116,13 @@ fn forward_via(info: &Path, launch: &crate::LaunchArgs) -> ForwardOutcome {
     }
     let mut ack = Vec::new();
     let _ = reader.take(ACK.len() as u64).read_to_end(&mut ack);
-    if ack == ACK {
-        ForwardOutcome::Forwarded
-    } else {
-        ForwardOutcome::NotForwarded
-    }
+    if ack == ACK { ForwardOutcome::Forwarded } else { ForwardOutcome::NotForwarded }
 }
 
 /// Skrót SHA-256 (hex) roli, tokenu i wyzwania – dowód znajomości tokenu bez jego ujawniania.
 fn proof(role: &str, token: &str, challenge: &str) -> String {
-    let digest = Sha256::new().chain_update(role).chain_update([0]).chain_update(token).chain_update([0]).chain_update(challenge).finalize();
+    let digest =
+        Sha256::new().chain_update(role).chain_update([0]).chain_update(token).chain_update([0]).chain_update(challenge).finalize();
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -351,13 +341,7 @@ pub struct InstanceState {
 
 impl Default for InstanceState {
     fn default() -> Self {
-        Self {
-            server: None,
-            leftover: Vec::new(),
-            failed: false,
-            standalone: FALLBACK_WINDOW.load(Ordering::Relaxed),
-            last_probe: None,
-        }
+        Self { server: None, leftover: Vec::new(), failed: false, standalone: FALLBACK_WINDOW.load(Ordering::Relaxed), last_probe: None }
     }
 }
 
@@ -479,10 +463,7 @@ mod tests {
             let _ = reader.read_to_end(&mut rest);
             rest
         });
-        let launch = crate::LaunchArgs {
-            paths: vec![PathBuf::from("/tajne/zdjecie.jpg")],
-            name: Some("Tajna nazwa".into()),
-        };
+        let launch = crate::LaunchArgs { paths: vec![PathBuf::from("/tajne/zdjecie.jpg")], name: Some("Tajna nazwa".into()) };
         assert_eq!(forward_via(&info, &launch), ForwardOutcome::NotForwarded);
         let rest = spy.join().unwrap();
         assert!(rest.is_empty(), "obcy dostał: {:?}", String::from_utf8_lossy(&rest));
@@ -493,10 +474,8 @@ mod tests {
     fn pliki_trafiaja_do_dzialajacego_okna() {
         let dir = std::env::temp_dir().join(format!("asone-instance-{}", std::process::id()));
         let info = dir.join(INFO_FILE);
-        let launch = crate::LaunchArgs {
-            paths: vec![PathBuf::from("/x.jpg"), PathBuf::from("/folder")],
-            name: Some("Pralka Samsung".into()),
-        };
+        let launch =
+            crate::LaunchArgs { paths: vec![PathBuf::from("/x.jpg"), PathBuf::from("/folder")], name: Some("Pralka Samsung".into()) };
         // Bez działającego okna – nikt nie przejmuje plików ani nazwy.
         assert_eq!(forward_via(&info, &launch), ForwardOutcome::NotForwarded);
 

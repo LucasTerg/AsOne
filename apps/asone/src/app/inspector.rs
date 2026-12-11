@@ -23,10 +23,8 @@ const MARGIN_STEP: u32 = 10;
 impl AsOneApp {
     pub(super) fn inspector(&mut self, ui: &mut Ui, open: &[DocId], numbering: &HashMap<DocId, (usize, Option<String>)>) {
         let pal = theme::p();
-        let frame = egui::Frame::new()
-            .fill(pal.card)
-            .inner_margin(egui::Margin::symmetric(10, 8))
-            .stroke(egui::Stroke::new(1.0, pal.separator));
+        let frame =
+            egui::Frame::new().fill(pal.card).inner_margin(egui::Margin::symmetric(10, 8)).stroke(egui::Stroke::new(1.0, pal.separator));
         if super::narrow_layout(ui.ctx()) {
             // Bez otwartych zdjęć panel pokazywałby tylko podpowiedź – w wąskim oknie miejsce dostaje ekran startowy.
             if !open.is_empty() {
@@ -122,9 +120,9 @@ impl AsOneApp {
         // Zakładki „Narzędzi AI”: tylko włączone narzędzia; wybrana musi być jedną z nich.
         let ai_tools: Vec<super::AiTool> =
             [(super::AiTool::Lama, lama), (super::AiTool::Waifu2x, w2x), (super::AiTool::Replicate, replicate)]
-            .into_iter()
-            .filter_map(|(t, on)| on.then_some(t))
-            .collect();
+                .into_iter()
+                .filter_map(|(t, on)| on.then_some(t))
+                .collect();
         if !ai_tools.contains(&self.ai_tool)
             && let Some(first) = ai_tools.first()
         {
@@ -214,13 +212,15 @@ impl AsOneApp {
                         if ui.button(t!("Usuń tło")).on_hover_text(tip).clicked() {
                             remove_bg = true;
                         }
-                        if ui.small_button("⚙").on_hover_text(t!("Model i plik: Ustawienia › Preferencje › Usuwanie tła (AI)")).clicked() {
+                        if ui.small_button("⚙").on_hover_text(t!("Model i plik: Ustawienia › Preferencje › Usuwanie tła (AI)")).clicked()
+                        {
                             open_ai_prefs = true;
                         }
                     });
                     if let AiState::Failed(e) = state {
                         ui.colored_label(pal.danger, &e);
-                        if crate::ai::AVAILABLE && !ai_model.is_online() && !ai_path.is_file() && ui.button(t!("Pobierz model…")).clicked() {
+                        if crate::ai::AVAILABLE && !ai_model.is_online() && !ai_path.is_file() && ui.button(t!("Pobierz model…")).clicked()
+                        {
                             open_ai_prefs = true;
                         }
                     }
@@ -275,7 +275,11 @@ impl AsOneApp {
             if doc.content.is_some() {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(pal.text_dim, t!("Zdjęcie zmienione (spłaszczenie, retusz albo AI)."));
-                    if ui.small_button(t!("Przywróć oryginał")).on_hover_text(t!("Wczytuje plik od nowa (bez spłaszczenia i zmian)")).clicked() {
+                    if ui
+                        .small_button(t!("Przywróć oryginał"))
+                        .on_hover_text(t!("Wczytuje plik od nowa (bez spłaszczenia i zmian)"))
+                        .clicked()
+                    {
                         phone = Some(CanvasAction::RestoreOriginal);
                     }
                 });
@@ -284,7 +288,11 @@ impl AsOneApp {
                 if ui.add_enabled(tool != Tool::Crop, egui::Button::new(t!("Kadruj (C)"))).clicked() {
                     switch_tool = Some(Tool::Crop);
                 }
-                if ui.button(t!("Kadruj (auto)")).on_hover_text(t!("Kadr do obiektu na jasnym tle (lub do maski, jeśli tło usunięte)")).clicked() {
+                if ui
+                    .button(t!("Kadruj (auto)"))
+                    .on_hover_text(t!("Kadr do obiektu na jasnym tle (lub do maski, jeśli tło usunięte)"))
+                    .clicked()
+                {
                     auto_crop = true;
                 }
                 if ui.add_enabled(!doc.edits.crop_is_full(src), egui::Button::new(t!("Resetuj"))).clicked() {
@@ -433,15 +441,15 @@ impl AsOneApp {
                     if ui.button(t!("Dopasuj do pasa")).clicked() {
                         doc.fit_overlay_to_strip();
                     }
-                    if ui.button(t!("Usuń smartfon")).on_hover_text(t!("Usuwa warstwę i pas {px} px", px = crate::document::PHONE_STRIP)).clicked() {
+                    if ui
+                        .button(t!("Usuń smartfon"))
+                        .on_hover_text(t!("Usuwa warstwę i pas {px} px", px = crate::document::PHONE_STRIP))
+                        .clicked()
+                    {
                         doc.remove_overlay();
                     }
                 });
-                if ui
-                    .button(t!("Spłaszcz zdjęcie"))
-                    .on_hover_text(flatten_hint())
-                    .clicked()
-                {
+                if ui.button(t!("Spłaszcz zdjęcie")).on_hover_text(flatten_hint()).clicked() {
                     phone = Some(CanvasAction::Flatten);
                 }
                 ui.colored_label(pal.text_dim, t!("Na zdjęciu (Przesuwanie): przeciągnij, aby przesunąć; rogi – rozmiar."));
@@ -516,13 +524,11 @@ impl AsOneApp {
                     });
                     ui.end_row();
                     ui.label(t!("Odszumianie"));
-                    egui::ComboBox::from_id_salt("w2x_noise")
-                        .selected_text(noise_label(self.settings.waifu2x_noise))
-                        .show_ui(ui, |ui| {
-                            for n in NOISE_LEVELS {
-                                ui.selectable_value(&mut self.settings.waifu2x_noise, n, noise_label(n));
-                            }
-                        });
+                    egui::ComboBox::from_id_salt("w2x_noise").selected_text(noise_label(self.settings.waifu2x_noise)).show_ui(ui, |ui| {
+                        for n in NOISE_LEVELS {
+                            ui.selectable_value(&mut self.settings.waifu2x_noise, n, noise_label(n));
+                        }
+                    });
                     ui.end_row();
                 });
                 let variant = self.settings.waifu2x_variant();
@@ -541,7 +547,10 @@ impl AsOneApp {
                     };
                     let run = ui.add_enabled(!busy && !too_big, button);
                     let run = if too_big {
-                        run.on_disabled_hover_text(t!("waifu2x jest dla mniejszych zdjęć – dłuższy bok najwyżej {max} px", max = MAX_INPUT_SIDE))
+                        run.on_disabled_hover_text(t!(
+                            "waifu2x jest dla mniejszych zdjęć – dłuższy bok najwyżej {max} px",
+                            max = MAX_INPUT_SIDE
+                        ))
                     } else {
                         run.on_hover_text(t!("Zastępuje zdjęcie powiększonym; kadr, marginesy i maska skalują się razem z nim."))
                     };
@@ -555,11 +564,18 @@ impl AsOneApp {
                 if too_big {
                     ui.colored_label(
                         pal.warning,
-                        t!("Za duże dla waifu2x: dłuższy bok {side} px, najwyżej {max} px (powiększanie jest dla małych zdjęć).", side = src[0].max(src[1]), max = MAX_INPUT_SIDE),
+                        t!(
+                            "Za duże dla waifu2x: dłuższy bok {side} px, najwyżej {max} px (powiększanie jest dla małych zdjęć).",
+                            side = src[0].max(src[1]),
+                            max = MAX_INPUT_SIDE
+                        ),
                     );
                 }
                 if !crate::waifu2x::models_dir().join(variant.file_name()).is_file() {
-                    ui.colored_label(pal.text_dim, egui::RichText::new(t!("Pierwsze użycie tego wariantu: pobranie modelu (ok. 20 MB).")).small());
+                    ui.colored_label(
+                        pal.text_dim,
+                        egui::RichText::new(t!("Pierwsze użycie tego wariantu: pobranie modelu (ok. 20 MB).")).small(),
+                    );
                 }
                 ui.separator();
             }
@@ -591,7 +607,10 @@ impl AsOneApp {
                         }
                     });
                     let run = ui
-                        .add_enabled(!busy && !self.ai_prompt.trim().is_empty(), egui::Button::new(t!("Wykonaj ({price})", price = edit_model.price())))
+                        .add_enabled(
+                            !busy && !self.ai_prompt.trim().is_empty(),
+                            egui::Button::new(t!("Wykonaj ({price})", price = edit_model.price())),
+                        )
                         .on_hover_text(t!(
                             "{model} na Replicate: zdjęcie z zakładki (z kadrem, marginesami i smartfonem) zostanie wysłane, \
                              a wynik (ok. 1 Mpx) zastąpi zdjęcie. Płatne: {price} za obraz.",
@@ -636,10 +655,8 @@ impl AsOneApp {
                                 let busy = doc.busy.is_some();
                                 if ui
                                     .add_enabled(!busy, egui::Button::new(t!("Usuń obiekt (LaMa)")))
-                                    .on_hover_text(t!(
-                                        "Dorysowuje zaznaczony fragment z otoczenia: kurz, rysy, napisy, metki. \
-                                         Lokalnie, bez opłat. Cofnięcie: „Przywróć oryginał”."
-                                    ))
+                                    .on_hover_text(t!("Dorysowuje zaznaczony fragment z otoczenia: kurz, rysy, napisy, metki. \
+                                         Lokalnie, bez opłat. Cofnięcie: „Przywróć oryginał”."))
                                     .clicked()
                                 {
                                     phone = Some(CanvasAction::Inpaint);
@@ -746,10 +763,7 @@ impl AsOneApp {
         self.loader.request_upscale(id, doc.pixel_source(), doc.mask_cpu.clone(), variant, use_gpu, progress);
         doc.busy = Some(busy);
         let first = !crate::waifu2x::models_dir().join(variant.file_name()).is_file();
-        self.toast(
-            if first { t!("waifu2x – pobieram model (ok. 20 MB) i powiększam…") } else { t!("waifu2x – powiększanie…") },
-            false,
-        );
+        self.toast(if first { t!("waifu2x – pobieram model (ok. 20 MB) i powiększam…") } else { t!("waifu2x – powiększanie…") }, false);
     }
 
     /// Retusz LaMa: zaznaczony prostokąt (narzędzie M) dorysowany z otoczenia, lokalnie.

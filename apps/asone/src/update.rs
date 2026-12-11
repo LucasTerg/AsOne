@@ -75,7 +75,8 @@ fn release_from(json: &Value) -> Result<Release, String> {
     let assets = json.get("assets").and_then(Value::as_array).cloned().unwrap_or_default();
     let find = |name: &str| assets.iter().find(|a| a.get("name").and_then(Value::as_str) == Some(name));
     let appimage_name = format!("AsOne-{version}-{}.AppImage", std::env::consts::ARCH);
-    let asset = find(&appimage_name).ok_or_else(|| t!("Wydanie {version} nie ma pliku {appimage_name}", version = version, appimage_name = appimage_name))?;
+    let asset = find(&appimage_name)
+        .ok_or_else(|| t!("Wydanie {version} nie ma pliku {appimage_name}", version = version, appimage_name = appimage_name))?;
     let url = |a: &Value| a.get("browser_download_url").and_then(Value::as_str).map(String::from);
     Ok(Release {
         version,
@@ -113,7 +114,11 @@ fn rewrite_exec(desktop: &str, old: &Path, new: &Path) -> Option<String> {
     let mut changed = false;
     let mut out = String::with_capacity(desktop.len() + 16);
     for line in desktop.lines() {
-        let points_to_old = line.strip_prefix("Exec=").map(|cmd| cmd.trim_start().trim_start_matches('"')).and_then(|cmd| cmd.strip_prefix(old)).is_some_and(|rest| rest.is_empty() || rest.starts_with(['"', ' ']));
+        let points_to_old = line
+            .strip_prefix("Exec=")
+            .map(|cmd| cmd.trim_start().trim_start_matches('"'))
+            .and_then(|cmd| cmd.strip_prefix(old))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['"', ' ']));
         if points_to_old {
             changed = true;
             out.push_str(&format!("Exec=\"{new}\" %F"));
@@ -149,11 +154,8 @@ fn update_desktop_entries(old: &Path, new: &Path) {
     }
     if menu_changed {
         let quiet = |cmd: &str, args: &[&std::ffi::OsStr]| {
-            let _ = std::process::Command::new(cmd)
-                .args(args)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+            let _ =
+                std::process::Command::new(cmd).args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
         };
         quiet("update-desktop-database", &[apps.as_os_str()]);
         // KDE trzyma menu w pamięci podręcznej (ksycoca) – bez tego potrafi uruchamiać starą ścieżkę.
@@ -173,11 +175,8 @@ pub fn install(release: &Release, current: &Path, progress: &AtomicU32) -> Resul
     let target = updated_path(current, &release.appimage_name);
     let part = part_path(current);
     let result = (|| -> Result<(), String> {
-        let mut resp = agent()
-            .get(&release.appimage_url)
-            .header("User-Agent", "AsOne-updater")
-            .call()
-            .map_err(|e| t!("Pobieranie: {e}", e = e))?;
+        let mut resp =
+            agent().get(&release.appimage_url).header("User-Agent", "AsOne-updater").call().map_err(|e| t!("Pobieranie: {e}", e = e))?;
         let total = resp
             .headers()
             .get("content-length")
@@ -339,9 +338,6 @@ mod tests {
 
     #[test]
     fn plik_tymczasowy_obok() {
-        assert_eq!(
-            part_path(Path::new("/apps/AsOne-0.1.18-x86_64.appimage")),
-            PathBuf::from("/apps/.AsOne-0.1.18-x86_64.appimage.part")
-        );
+        assert_eq!(part_path(Path::new("/apps/AsOne-0.1.18-x86_64.appimage")), PathBuf::from("/apps/.AsOne-0.1.18-x86_64.appimage.part"));
     }
 }

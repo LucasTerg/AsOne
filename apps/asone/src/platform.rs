@@ -59,10 +59,9 @@ pub enum ImageSource {
 impl ImageSource {
     pub fn name(&self) -> String {
         match self {
-            ImageSource::Path(p) => p
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| p.to_string_lossy().into_owned()),
+            ImageSource::Path(p) => {
+                p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned())
+            }
             ImageSource::Bytes { name, .. } | ImageSource::Pixels { name, .. } => name.clone(),
         }
     }
@@ -114,9 +113,7 @@ impl Tasks {
             .num_threads(threads)
             .thread_name(move |i| format!("asone-{name}-{i}"))
             .build()
-            .unwrap_or_else(|_| {
-                rayon::ThreadPoolBuilder::new().num_threads(1).build().expect(t!("pula wątków"))
-            });
+            .unwrap_or_else(|_| rayon::ThreadPoolBuilder::new().num_threads(1).build().expect(t!("pula wątków")));
         Self(pool)
     }
 
@@ -232,7 +229,10 @@ pub enum PickerEvent {
     Files(Vec<ImageSource>, usize),
     OutputFolder(PathBuf),
     /// Tekst ze schowka (`auto = true` dla automatycznego odczytu po najechaniu na pole).
-    Pasted { text: String, auto: bool },
+    Pasted {
+        text: String,
+        auto: bool,
+    },
     /// Plik modelu AI wybrany w Preferencjach.
     ModelFile(PathBuf),
     SaveTarget(SaveKind, PathBuf),
@@ -284,10 +284,8 @@ impl Pickers {
         {
             let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                let picked = rfd::AsyncFileDialog::new()
-                    .add_filter(t!("Obrazy"), asone_core::imageio::SUPPORTED_EXTENSIONS)
-                    .pick_files()
-                    .await;
+                let picked =
+                    rfd::AsyncFileDialog::new().add_filter(t!("Obrazy"), asone_core::imageio::SUPPORTED_EXTENSIONS).pick_files().await;
                 if let Some(files) = picked {
                     let mut out = Vec::with_capacity(files.len());
                     for f in files {
@@ -492,10 +490,8 @@ impl Pickers {
         {
             let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                let picked = rfd::AsyncFileDialog::new()
-                    .add_filter(t!("Obrazy"), asone_core::imageio::SUPPORTED_EXTENSIONS)
-                    .pick_file()
-                    .await;
+                let picked =
+                    rfd::AsyncFileDialog::new().add_filter(t!("Obrazy"), asone_core::imageio::SUPPORTED_EXTENSIONS).pick_file().await;
                 if let Some(f) = picked {
                     let bytes = f.read().await;
                     let _ = tx.send(PickerEvent::OverlayImage(id, asone_core::imageio::decode_bytes(&bytes)));
@@ -592,11 +588,7 @@ pub fn download(name: &str, bytes: &[u8], mime: &str) -> Result<(), String> {
     options.set_type(mime);
     let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options).map_err(js)?;
     let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js)?;
-    let a: web_sys::HtmlAnchorElement = document
-        .create_element("a")
-        .map_err(js)?
-        .dyn_into()
-        .map_err(|_| "a".to_string())?;
+    let a: web_sys::HtmlAnchorElement = document.create_element("a").map_err(js)?.dyn_into().map_err(|_| "a".to_string())?;
     a.set_href(&url);
     a.set_download(name);
     a.click();
@@ -621,10 +613,7 @@ pub fn open_in_gimp(path: &Path) -> Result<(), String> {
             // Piaskownica Flatpaka nie uruchamia programów hosta (bez dodatkowego uprawnienia).
             return Err(t!("W wersji Flatpak otwórz zdjęcie w GIMP-ie ręcznie (Otwórz folder pliku)").into());
         } else {
-            vec![
-                ("gimp", vec![path.into()]),
-                ("flatpak", vec!["run".into(), "org.gimp.GIMP".into(), path.into()]),
-            ]
+            vec![("gimp", vec![path.into()]), ("flatpak", vec!["run".into(), "org.gimp.GIMP".into(), path.into()])]
         };
         for (program, args) in tries {
             if Command::new(program).args(&args).spawn().is_ok() {
@@ -659,10 +648,7 @@ pub fn open_in_file_manager(dir: &Path) {
     {
         let in_flatpak = Path::new("/.flatpak-info").exists();
         if in_flatpak {
-            let _ = std::process::Command::new("flatpak-spawn")
-                .args(["--host", "xdg-open"])
-                .arg(dir)
-                .spawn();
+            let _ = std::process::Command::new("flatpak-spawn").args(["--host", "xdg-open"]).arg(dir).spawn();
             return;
         }
         let program = if cfg!(target_os = "windows") {
@@ -785,12 +771,7 @@ pub fn open_url(url: &str) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let in_flatpak = Path::new("/.flatpak-info").exists();
-        if in_flatpak
-            && std::process::Command::new("flatpak-spawn")
-                .args(["--host", "xdg-open", url])
-                .spawn()
-                .is_ok()
-        {
+        if in_flatpak && std::process::Command::new("flatpak-spawn").args(["--host", "xdg-open", url]).spawn().is_ok() {
             return;
         }
         let program = if cfg!(target_os = "windows") {
@@ -817,11 +798,7 @@ pub fn local_date() -> asone_core::naming::Date {
     #[cfg(target_arch = "wasm32")]
     {
         let d = js_sys::Date::new_0();
-        return asone_core::naming::Date {
-            year: d.get_full_year() as i32,
-            month: (d.get_month() + 1) as u8,
-            day: d.get_date() as u8,
-        };
+        return asone_core::naming::Date { year: d.get_full_year() as i32, month: (d.get_month() + 1) as u8, day: d.get_date() as u8 };
     }
     #[cfg(all(unix, target_pointer_width = "64"))]
     {
@@ -849,11 +826,7 @@ pub fn local_date() -> asone_core::naming::Date {
             let now = time(std::ptr::null_mut());
             let mut tm = std::mem::zeroed::<Tm>();
             if !localtime_r(&now, &mut tm).is_null() && (0..=11).contains(&tm.mon) && (1..=31).contains(&tm.mday) {
-                return asone_core::naming::Date {
-                    year: tm.year + 1900,
-                    month: (tm.mon + 1) as u8,
-                    day: tm.mday as u8,
-                };
+                return asone_core::naming::Date { year: tm.year + 1900, month: (tm.mon + 1) as u8, day: tm.mday as u8 };
             }
         }
     }
@@ -883,9 +856,7 @@ pub fn local_date() -> asone_core::naming::Date {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         asone_core::naming::Date::from_unix_days(secs.div_euclid(86_400))
     }
 }

@@ -115,12 +115,7 @@ pub(crate) fn normalize_clipboard_name(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn decide_hover_paste(
-    current_name: &str,
-    raw_clipboard: &str,
-    ignored_clip: Option<&str>,
-    paused_session: bool,
-) -> HoverPasteDecision {
+fn decide_hover_paste(current_name: &str, raw_clipboard: &str, ignored_clip: Option<&str>, paused_session: bool) -> HoverPasteDecision {
     if paused_session {
         return HoverPasteDecision::Ignore;
     }
@@ -705,7 +700,15 @@ impl AsOneApp {
                         doc.load = LoadState::Ready;
                         doc.camera.needs_fit = true;
                         doc.reset_history();
-                        self.toast(t!("waifu2x: {w}×{h} px ({s} s) – oryginał: „Przywróć oryginał”", w = size[0], h = size[1], s = format!("{seconds:.1}")), false);
+                        self.toast(
+                            t!(
+                                "waifu2x: {w}×{h} px ({s} s) – oryginał: „Przywróć oryginał”",
+                                w = size[0],
+                                h = size[1],
+                                s = format!("{seconds:.1}")
+                            ),
+                            false,
+                        );
                     }
                 }
                 LoadResult::FlattenFailed { id, error } => {
@@ -862,12 +865,7 @@ impl AsOneApp {
                     self.bump_name_epoch();
                     self.hover_ignored_clip = None;
                 }
-                self.report = Some(ExportReport {
-                    entries: job.entries,
-                    elapsed,
-                    out_dir: job.out_dir,
-                    archive_stem: job.archive_stem,
-                });
+                self.report = Some(ExportReport { entries: job.entries, elapsed, out_dir: job.out_dir, archive_stem: job.archive_stem });
             }
         }
     }
@@ -927,7 +925,8 @@ impl AsOneApp {
             MenuAction::About => self.dialogs.about = true,
             MenuAction::PromoFilm => crate::platform::open_url(&crate::platform::promo_url()),
             MenuAction::AppImageHub => crate::platform::open_url("https://appimage.github.io/AsOne/"),
-            MenuAction::CheckUpdates => {
+            MenuAction::CheckUpdates =>
+            {
                 #[cfg(not(target_arch = "wasm32"))]
                 if crate::update::appimage_path().is_some() {
                     self.check_updates(ctx, true);
@@ -970,8 +969,8 @@ impl AsOneApp {
         }
         // Ctrl+Z – Cofnij; Ctrl+Shift+Z lub Ctrl+Y – Ponów (pole tekstowe ma własne Cofnij, stąd test wyżej).
         let (undo, redo) = ctx.input_mut(|i| {
-            let redo = i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z)
-                || i.consume_key(egui::Modifiers::COMMAND, Key::Y);
+            let redo =
+                i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z) || i.consume_key(egui::Modifiers::COMMAND, Key::Y);
             let undo = !redo && i.consume_key(egui::Modifiers::COMMAND, Key::Z);
             (undo, redo)
         });
@@ -1044,10 +1043,7 @@ impl AsOneApp {
             return;
         }
         let first_new = self.order.len();
-        let sources = files
-            .into_iter()
-            .map(|(name, bytes)| ImageSource::Bytes { name, bytes: bytes.into() })
-            .collect();
+        let sources = files.into_iter().map(|(name, bytes)| ImageSource::Bytes { name, bytes: bytes.into() }).collect();
         self.add_sources(sources, 0);
         for id in self.order[first_new..].to_vec() {
             self.open_doc(id);
@@ -1119,7 +1115,11 @@ impl AsOneApp {
         egui::Panel::top("update_bar").frame(frame).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| match state {
                 UpdateState::Available(r) => {
-                    ui.label(t!("Dostępna nowa wersja AsOne {new} (masz {current}).", new = r.version, current = env!("CARGO_PKG_VERSION")));
+                    ui.label(t!(
+                        "Dostępna nowa wersja AsOne {new} (masz {current}).",
+                        new = r.version,
+                        current = env!("CARGO_PKG_VERSION")
+                    ));
                     if ui.button(egui::RichText::new(t!("Zaktualizuj")).strong()).clicked() {
                         action = Some(0);
                     }
@@ -1462,15 +1462,9 @@ mod tests {
         // Ta sama nazwa co już wpisana → cisza.
         assert_eq!(decide_hover_paste("123-Marka Model", "123-Marka  Model", None, false), HoverPasteDecision::Ignore);
         // Inna nazwa w schowku → pytanie użytkownika.
-        assert_eq!(
-            decide_hover_paste("Stara nazwa", "Nowa nazwa", None, false),
-            HoverPasteDecision::AskConfirm("Nowa nazwa".into())
-        );
+        assert_eq!(decide_hover_paste("Stara nazwa", "Nowa nazwa", None, false), HoverPasteDecision::AskConfirm("Nowa nazwa".into()));
         // Odrzucony już wcześniej ten sam schowek → nie pyta ponownie.
-        assert_eq!(
-            decide_hover_paste("Stara nazwa", "Nowa nazwa", Some("Nowa nazwa"), false),
-            HoverPasteDecision::Ignore
-        );
+        assert_eq!(decide_hover_paste("Stara nazwa", "Nowa nazwa", Some("Nowa nazwa"), false), HoverPasteDecision::Ignore);
         // Nowy tekst w schowku po wcześniejszym odrzuceniu → znów pyta.
         assert_eq!(
             decide_hover_paste("Stara nazwa", "Inna nazwa", Some("Nowa nazwa"), false),

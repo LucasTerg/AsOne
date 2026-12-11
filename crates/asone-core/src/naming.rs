@@ -93,14 +93,7 @@ pub struct NamingOptions {
 
 impl Default for NamingOptions {
     fn default() -> Self {
-        Self {
-            separator: Separator::Dash,
-            lowercase: false,
-            zero_pad: 1,
-            prefix: String::new(),
-            suffix: String::new(),
-            date: None,
-        }
+        Self { separator: Separator::Dash, lowercase: false, zero_pad: 1, prefix: String::new(), suffix: String::new(), date: None }
     }
 }
 
@@ -152,13 +145,7 @@ pub fn build_filename_ver(raw_input: &str, index: usize, version: Option<u8>, ex
 
 /// Buduje nazwę pliku wynikowego według podanych opcji formatowania (data, zera wiodące,
 /// wielkość liter, separator, prefiks/sufiks, opcjonalny dopisek `-verN`).
-pub fn build_filename_with(
-    raw_input: &str,
-    index: usize,
-    version: Option<u8>,
-    ext: &str,
-    opts: &NamingOptions,
-) -> String {
+pub fn build_filename_with(raw_input: &str, index: usize, version: Option<u8>, ext: &str, opts: &NamingOptions) -> String {
     let sep = opts.separator.as_char();
     let sep_str = sep.to_string();
     let base = slugify_with(raw_input, sep, opts.lowercase);
@@ -244,10 +231,7 @@ mod tests {
     #[test]
     fn wzor_nazwa_marka_model() {
         assert_eq!(build_filename("Maska LED ŻÓŁW Pure 1234 2.5 mm", 1, "jpg"), "Maska-LED-ZOLW-Pure-1234-2-5-mm-1.jpg");
-        assert_eq!(
-            build_filename_ver("Maska LED ŻÓŁW Pure 1234 2.5 mm", 1, Some(2), "jpg"),
-            "Maska-LED-ZOLW-Pure-1234-2-5-mm-1-ver2.jpg"
-        );
+        assert_eq!(build_filename_ver("Maska LED ŻÓŁW Pure 1234 2.5 mm", 1, Some(2), "jpg"), "Maska-LED-ZOLW-Pure-1234-2-5-mm-1-ver2.jpg");
         assert_eq!(build_filename("123-marka model", 2, ".jpg"), "123-marka-model-2.jpg");
     }
 
@@ -289,16 +273,10 @@ mod tests {
             suffix: "HD".into(),
             date: Some((d, DateFormat::YmdDash, DatePosition::Prefix)),
         };
-        assert_eq!(
-            build_filename_with("123-Marka Model", 3, Some(2), "jpg", &opts),
-            "2026-12-01-sklep-123-marka-model-hd-03-ver2.jpg"
-        );
+        assert_eq!(build_filename_with("123-Marka Model", 3, Some(2), "jpg", &opts), "2026-12-01-sklep-123-marka-model-hd-03-ver2.jpg");
 
-        let before = NamingOptions {
-            date: Some((d, DateFormat::YmdCompact, DatePosition::BeforeNumber)),
-            zero_pad: 3,
-            ..NamingOptions::default()
-        };
+        let before =
+            NamingOptions { date: Some((d, DateFormat::YmdCompact, DatePosition::BeforeNumber)), zero_pad: 3, ..NamingOptions::default() };
         assert_eq!(build_filename_with("Buty", 7, None, "jpg", &before), "Buty-20261201-007.jpg");
 
         let suffix = NamingOptions {
@@ -312,11 +290,7 @@ mod tests {
     #[test]
     fn pusta_nazwa_z_data_i_zerami() {
         let d = Date { year: 2026, month: 5, day: 9 };
-        let opts = NamingOptions {
-            zero_pad: 2,
-            date: Some((d, DateFormat::YmdDash, DatePosition::Prefix)),
-            ..NamingOptions::default()
-        };
+        let opts = NamingOptions { zero_pad: 2, date: Some((d, DateFormat::YmdDash, DatePosition::Prefix)), ..NamingOptions::default() };
         assert_eq!(build_filename_with("", 1, None, "jpg", &opts), "2026-05-09-01.jpg");
         assert_eq!(
             build_filename_with(

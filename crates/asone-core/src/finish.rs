@@ -83,12 +83,7 @@ pub fn fit_box(size: [u32; 2], max_w: Option<u32>, max_h: Option<u32>) -> Option
     let sx = max_w.map_or(1.0, |m| m.max(1) as f64 / size[0].max(1) as f64);
     let sy = max_h.map_or(1.0, |m| m.max(1) as f64 / size[1].max(1) as f64);
     let s = sx.min(sy);
-    (s < 1.0).then(|| {
-        [
-            ((size[0] as f64 * s).floor() as u32).max(1),
-            ((size[1] as f64 * s).floor() as u32).max(1),
-        ]
-    })
+    (s < 1.0).then(|| [((size[0] as f64 * s).floor() as u32).max(1), ((size[1] as f64 * s).floor() as u32).max(1)])
 }
 
 /// Dopełnia obraz tłem do `new` (wyśrodkowany).
@@ -160,10 +155,7 @@ pub fn shrink_keep_frame(
         inner
     } else {
         let c = cx.min(cy).min(1.0);
-        [
-            ((content[0] as f64 * c).round() as u32).clamp(1, inner[0]),
-            ((content[1] as f64 * c).round() as u32).clamp(1, inner[1]),
-        ]
+        [((content[0] as f64 * c).round() as u32).clamp(1, inner[0]), ((content[1] as f64 * c).round() as u32).clamp(1, inner[1])]
     };
     let (w, cw) = (size[0] as usize, content[0] as usize);
     let mut cropped = Vec::with_capacity(cw * content[1] as usize * 3);
@@ -197,10 +189,8 @@ pub fn finish_with_margins(
         && let Some((canvas, out)) = shrink_keep_frame(size, &rgb, margins, max_long_side, limits, bg)?
     {
         let mut f = finish(canvas, out, None, quality, bg, limits)?;
-        f.notes.insert(
-            0,
-            format!("zmniejszono {}×{} → {}×{}, ramka zachowana w pełnych pikselach", size[0], size[1], canvas[0], canvas[1]),
-        );
+        f.notes
+            .insert(0, format!("zmniejszono {}×{} → {}×{}, ramka zachowana w pełnych pikselach", size[0], size[1], canvas[0], canvas[1]));
         return Ok(f);
     }
     finish(size, rgb, max_long_side, quality, bg, limits)
@@ -273,10 +263,7 @@ pub fn finish(
     let mut scale = 0.9f64;
     let mut last = None;
     loop {
-        let target = [
-            ((size[0] as f64 * scale) as u32).max(1),
-            ((size[1] as f64 * scale) as u32).max(1),
-        ];
+        let target = [((size[0] as f64 * scale) as u32).max(1), ((size[1] as f64 * scale) as u32).max(1)];
         if target[0] < 100 || target[1] < 100 {
             break;
         }

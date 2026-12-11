@@ -10,12 +10,7 @@ use crate::imageio::{lanczos3, resize_rgba};
 
 /// Piksele warstwy przeskalowanej do `rect` (`[x, y, szer., wys.]` w pikselach obrazu), obcięte do
 /// obrazu: `f(indeks piksela obrazu, piksel warstwy)`, tylko dla pikseli z alfą > 0.
-fn for_each_overlay_px(
-    size: [u32; 2],
-    overlay: &RgbaImage,
-    rect: [f32; 4],
-    mut f: impl FnMut(usize, [u8; 4]),
-) -> Result<(), String> {
+fn for_each_overlay_px(size: [u32; 2], overlay: &RgbaImage, rect: [f32; 4], mut f: impl FnMut(usize, [u8; 4])) -> Result<(), String> {
     let (w, h) = (rect[2].round() as i64, rect[3].round() as i64);
     if w < 1 || h < 1 {
         return Ok(());

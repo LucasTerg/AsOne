@@ -49,8 +49,7 @@ fn encode_pure(rgb: &[u8], size: [u32; 2], quality: u8) -> Result<Vec<u8>, Strin
     let mut enc = jpeg_encoder::Encoder::new(&mut out, quality);
     enc.set_progressive(true);
     enc.set_optimized_huffman_tables(true);
-    enc.encode(rgb, w, h, jpeg_encoder::ColorType::Rgb)
-        .map_err(|e| format!("JPEG: {e}"))?;
+    enc.encode(rgb, w, h, jpeg_encoder::ColorType::Rgb).map_err(|e| format!("JPEG: {e}"))?;
     Ok(out)
 }
 

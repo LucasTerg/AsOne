@@ -12,9 +12,7 @@ pub struct Workspace {
 }
 
 fn canonical_root(path: &Path, what: &str) -> Result<PathBuf, String> {
-    let c = path
-        .canonicalize()
-        .map_err(|e| format!("{what} {}: {e}", path.display()))?;
+    let c = path.canonicalize().map_err(|e| format!("{what} {}: {e}", path.display()))?;
     if !c.is_dir() {
         return Err(format!("{what} {} nie jest katalogiem", c.display()));
     }
@@ -36,14 +34,9 @@ impl Workspace {
 
     /// Istniejący plik do odczytu, wewnątrz katalogu odczytu.
     pub fn resolve_read(&self, path: &str) -> Result<PathBuf, String> {
-        let root = self
-            .read_root
-            .as_ref()
-            .ok_or("Brak uprawnień do odczytu: uruchom serwer z --automation-read-root")?;
+        let root = self.read_root.as_ref().ok_or("Brak uprawnień do odczytu: uruchom serwer z --automation-read-root")?;
         let joined = join(root, path)?;
-        let c = joined
-            .canonicalize()
-            .map_err(|e| format!("{path}: {e}"))?;
+        let c = joined.canonicalize().map_err(|e| format!("{path}: {e}"))?;
         if !c.starts_with(root) {
             return Err(format!("{path}: poza katalogiem odczytu"));
         }
@@ -55,10 +48,7 @@ impl Workspace {
 
     /// Katalog do zapisu (tworzony w razie potrzeby), wewnątrz katalogu zapisu.
     pub fn resolve_write_dir(&self, path: &str) -> Result<PathBuf, String> {
-        let root = self
-            .write_root
-            .as_ref()
-            .ok_or("Brak uprawnień do zapisu: uruchom serwer z --automation-write-root")?;
+        let root = self.write_root.as_ref().ok_or("Brak uprawnień do zapisu: uruchom serwer z --automation-write-root")?;
         let joined = join(root, path)?;
         std::fs::create_dir_all(&joined).map_err(|e| format!("{path}: {e}"))?;
         let c = joined.canonicalize().map_err(|e| format!("{path}: {e}"))?;

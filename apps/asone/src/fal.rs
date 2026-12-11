@@ -113,12 +113,8 @@ pub fn remove_background(image: &RgbaImage, key: &str) -> Result<GrayImage, Stri
         .send(body.as_bytes())
         .map_err(|e| t!("fal.ai: brak połączenia ({e})", e = e))?;
     let status = resp.status().as_u16();
-    let text = resp
-        .body_mut()
-        .with_config()
-        .limit(MAX_RESPONSE)
-        .read_to_string()
-        .map_err(|e| t!("fal.ai: przerwana odpowiedź ({e})", e = e))?;
+    let text =
+        resp.body_mut().with_config().limit(MAX_RESPONSE).read_to_string().map_err(|e| t!("fal.ai: przerwana odpowiedź ({e})", e = e))?;
     let url = output_url(status, &text)?;
     let png = fetch(&url)?;
     matte(&png)
@@ -155,17 +151,9 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
     if let Some(bytes) = data_uri_bytes(url) {
         return bytes;
     }
-    let mut resp = ureq::get(url)
-        .config()
-        .timeout_global(Some(TIMEOUT))
-        .build()
-        .call()
-        .map_err(|e| t!("fal.ai: pobieranie wyniku ({e})", e = e))?;
-    resp.body_mut()
-        .with_config()
-        .limit(MAX_RESPONSE)
-        .read_to_vec()
-        .map_err(|e| t!("fal.ai: pobieranie wyniku ({e})", e = e))
+    let mut resp =
+        ureq::get(url).config().timeout_global(Some(TIMEOUT)).build().call().map_err(|e| t!("fal.ai: pobieranie wyniku ({e})", e = e))?;
+    resp.body_mut().with_config().limit(MAX_RESPONSE).read_to_vec().map_err(|e| t!("fal.ai: pobieranie wyniku ({e})", e = e))
 }
 
 /// Maska z PNG: kanał alfa, a gdy go nie ma (albo jest pełny) – jasność (biały = obiekt).
@@ -188,12 +176,9 @@ fn error_message(status: u16, body: &str) -> String {
         .ok()
         .and_then(|v| match v.get("detail") {
             Some(serde_json::Value::String(s)) => Some(s.clone()),
-            Some(serde_json::Value::Array(a)) => Some(
-                a.iter()
-                    .filter_map(|e| e.get("msg").and_then(|m| m.as_str()))
-                    .collect::<Vec<_>>()
-                    .join("; "),
-            ),
+            Some(serde_json::Value::Array(a)) => {
+                Some(a.iter().filter_map(|e| e.get("msg").and_then(|m| m.as_str())).collect::<Vec<_>>().join("; "))
+            }
             _ => None,
         })
         .unwrap_or_else(|| body.trim().to_string());

@@ -10,9 +10,9 @@ use egui::{Color32, CornerRadius, Id, Rect, Sense, Stroke, Ui, WidgetText, pos2,
 use egui_dock::{DockState, Node, NodeIndex, NodePath, Tree};
 
 use crate::canvas::{BrushSettings, Tool, photo_ui};
-use crate::settings::ListView;
 use crate::document::{DocId, Document, LoadState, ThumbState};
 use crate::renderer::GpuShared;
+use crate::settings::ListView;
 use crate::theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -31,12 +31,7 @@ pub enum AppTab {
 /// Drzewo przechodzimy w głąb, zawsze najpierw lewym/górnym dzieckiem, więc przy podzielonym
 /// widoku numeracja idzie w kolejności czytania (lewa → prawa, góra → dół). `FileList` jest pomijana.
 pub fn photo_tab_slots(dock: &DockState<AppTab>) -> Vec<(NodePath, usize, DocId)> {
-    fn visit(
-        tree: &Tree<AppTab>,
-        surface: egui_dock::SurfaceIndex,
-        node: NodeIndex,
-        out: &mut Vec<(NodePath, usize, DocId)>,
-    ) {
+    fn visit(tree: &Tree<AppTab>, surface: egui_dock::SurfaceIndex, node: NodeIndex, out: &mut Vec<(NodePath, usize, DocId)>) {
         if node.0 >= tree.len() {
             return;
         }
@@ -134,7 +129,11 @@ pub enum Action {
     LoadFolder,
     SwitchTool(Tool),
     /// Przeciągnięcie miniatury na liście.
-    Move { id: DocId, target: DocId, before: bool },
+    Move {
+        id: DocId,
+        target: DocId,
+        before: bool,
+    },
     OpenFile(DocId),
     OpenFolder(DocId),
     EditInGimp(DocId),
@@ -408,11 +407,9 @@ impl egui_dock::TabViewer for Viewer<'_> {
         {
             let where_from = doc.source.path().map(|p| p.display().to_string()).unwrap_or_else(|| doc.file_name.clone());
             let text = match self.numbering.get(id) {
-                Some((n, out)) => format!(
-                    "#{n} · {}\n{}",
-                    out.as_deref().unwrap_or(&doc.file_name),
-                    t!("Oryginał: {path}", path = where_from)
-                ),
+                Some((n, out)) => {
+                    format!("#{n} · {}\n{}", out.as_deref().unwrap_or(&doc.file_name), t!("Oryginał: {path}", path = where_from))
+                }
                 None => t!("Oryginał: {path}", path = where_from),
             };
             response.clone().on_hover_text(text);
@@ -436,7 +433,6 @@ impl egui_dock::TabViewer for Viewer<'_> {
         self.settings.photo_tabs_bottom && tabs.iter().any(|t| matches!(t, AppTab::Photo(_)))
     }
 }
-
 
 impl Viewer<'_> {
     /// Zakładka „Opcje listy”: przyciski, liczniki i widok listy plików.
@@ -573,7 +569,13 @@ impl Viewer<'_> {
             if !primary {
                 painter.rect_stroke(rect, CornerRadius::same(16), Stroke::new(1.0, pal.card_border), egui::StrokeKind::Inside);
             }
-            painter.text(rect.center() - vec2(0.0, side * 0.14), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(side * 0.32), text);
+            painter.text(
+                rect.center() - vec2(0.0, side * 0.14),
+                egui::Align2::CENTER_CENTER,
+                "+",
+                egui::FontId::proportional(side * 0.32),
+                text,
+            );
             painter.text(
                 rect.center() + vec2(0.0, side * 0.2),
                 egui::Align2::CENTER_CENTER,
@@ -857,7 +859,13 @@ impl Viewer<'_> {
         if let Some(v) = doc.version {
             let badge = Rect::from_min_size(pos2(x, at.y), vec2(36.0, 18.0));
             ui.painter().rect_filled(badge, CornerRadius::same(3), pal.warning);
-            ui.painter().text(badge.center(), egui::Align2::CENTER_CENTER, format!("ver{v}"), egui::FontId::proportional(11.0), Color32::BLACK);
+            ui.painter().text(
+                badge.center(),
+                egui::Align2::CENTER_CENTER,
+                format!("ver{v}"),
+                egui::FontId::proportional(11.0),
+                Color32::BLACK,
+            );
         }
     }
 
@@ -888,7 +896,13 @@ impl Viewer<'_> {
             ui.painter().galley(top, g.clone(), pal.text);
             if let Some([w, h]) = doc.dims {
                 let y = top.y + g.size().y + 8.0;
-                ui.painter().text(pos2(rect.center().x, y), egui::Align2::CENTER_CENTER, format!("{w}×{h}"), egui::FontId::proportional(11.0), pal.text_dim);
+                ui.painter().text(
+                    pos2(rect.center().x, y),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{w}×{h}"),
+                    egui::FontId::proportional(11.0),
+                    pal.text_dim,
+                );
             }
         }
         self.item_behavior(ui, id, response, rect, false);
@@ -916,7 +930,13 @@ impl Viewer<'_> {
             y += badge_h;
         }
         ui.painter().galley(pos2(x, y), name.clone(), pal.text);
-        ui.painter().text(pos2(x, y + name.size().y + 2.0), egui::Align2::LEFT_TOP, file_info(doc), egui::FontId::proportional(11.0), pal.text_dim);
+        ui.painter().text(
+            pos2(x, y + name.size().y + 2.0),
+            egui::Align2::LEFT_TOP,
+            file_info(doc),
+            egui::FontId::proportional(11.0),
+            pal.text_dim,
+        );
         self.item_behavior(ui, id, response, rect, true);
     }
 
@@ -1111,7 +1131,13 @@ fn details_header(ui: &mut Ui) {
     let cols = details_columns(width);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
     let font = egui::FontId::proportional(12.0);
-    for (x, text) in [(Some(cols.num), "#"), (Some(cols.name), t!("Nazwa")), (cols.dims, t!("Wymiary")), (cols.size, t!("Rozmiar")), (cols.kind, t!("Typ"))] {
+    for (x, text) in [
+        (Some(cols.num), "#"),
+        (Some(cols.name), t!("Nazwa")),
+        (cols.dims, t!("Wymiary")),
+        (cols.size, t!("Rozmiar")),
+        (cols.kind, t!("Typ")),
+    ] {
         if let Some(x) = x {
             ui.painter().text(pos2(rect.left() + x, rect.center().y), egui::Align2::LEFT_CENTER, text, font.clone(), pal.text_dim);
         }
@@ -1155,7 +1181,18 @@ mod tests {
         let w: Vec<String> = [1, 2, 4, 5, 12, 13, 22, 25, 101, 104].iter().map(|&n| photos_count(n)).collect();
         assert_eq!(
             w,
-            ["1 zdjęcie", "2 zdjęcia", "4 zdjęcia", "5 zdjęć", "12 zdjęć", "13 zdjęć", "22 zdjęcia", "25 zdjęć", "101 zdjęć", "104 zdjęcia"]
+            [
+                "1 zdjęcie",
+                "2 zdjęcia",
+                "4 zdjęcia",
+                "5 zdjęć",
+                "12 zdjęć",
+                "13 zdjęć",
+                "22 zdjęcia",
+                "25 zdjęć",
+                "101 zdjęć",
+                "104 zdjęcia"
+            ]
         );
     }
     use egui_dock::{SurfaceIndex, TabIndex, TabPath};
@@ -1172,12 +1209,7 @@ mod tests {
 
     #[test]
     fn przeciagniecie_zakladki_zmienia_kolejnosc() {
-        let mut dock = DockState::new(vec![
-            AppTab::FileList,
-            AppTab::Photo(DocId(1)),
-            AppTab::Photo(DocId(2)),
-            AppTab::Photo(DocId(3)),
-        ]);
+        let mut dock = DockState::new(vec![AppTab::FileList, AppTab::Photo(DocId(1)), AppTab::Photo(DocId(2)), AppTab::Photo(DocId(3))]);
         let leaf = NodePath { surface: SurfaceIndex::main(), node: NodeIndex::root() };
         let tab = dock.remove_tab(TabPath::new(SurfaceIndex::main(), NodeIndex::root(), TabIndex(3))).unwrap();
         dock.leaf_mut(leaf).unwrap().insert_tab(TabIndex(1), tab);
@@ -1195,12 +1227,7 @@ mod tests {
 
     #[test]
     fn lista_przestawia_zakladki_i_odwrotnie() {
-        let mut dock = DockState::new(vec![
-            AppTab::FileList,
-            AppTab::Photo(DocId(1)),
-            AppTab::Photo(DocId(2)),
-            AppTab::Photo(DocId(3)),
-        ]);
+        let mut dock = DockState::new(vec![AppTab::FileList, AppTab::Photo(DocId(1)), AppTab::Photo(DocId(2)), AppTab::Photo(DocId(3))]);
         let leaf = NodePath { surface: SurfaceIndex::main(), node: NodeIndex::root() };
         dock.leaf_mut(leaf).unwrap().active = TabIndex(2);
         reorder_photo_tabs(&mut dock, &ids(&[3, 1, 2]));

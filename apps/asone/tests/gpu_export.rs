@@ -30,12 +30,8 @@ fn eksport_gpu_zgodny_z_cpu() {
     stamp_circle(&mut mask, [w, h], [100.0, 80.0], 30.0, false);
     fill_rect(&mut mask, [w, h], PxRect { x0: 200, y0: 10, x1: 240, y1: 60 }, 128);
     let gpu_doc = DocGpu::new(&shared, &[MipLevel { size: [w, h], data: img.as_raw().clone() }], &mask);
-    let src = OffscreenSource {
-        source_view: gpu_doc.source_view.clone(),
-        mask_view: gpu_doc.mask_view.clone(),
-        size: [w, h],
-        mip_count: 1,
-    };
+    let src =
+        OffscreenSource { source_view: gpu_doc.source_view.clone(), mask_view: gpu_doc.mask_view.clone(), size: [w, h], mip_count: 1 };
 
     for (edits, tile) in [
         (EditParams::default(), 4096),
@@ -50,10 +46,7 @@ fn eksport_gpu_zgodny_z_cpu() {
             4096,
         ),
         // Wiele kafelków, w tym niepełne na krawędziach.
-        (
-            EditParams { margins: [3, 40, 0, 9], use_bg_removal: true, ..Default::default() },
-            64,
-        ),
+        (EditParams { margins: [3, 40, 0, 9], use_bg_removal: true, ..Default::default() }, 64),
     ] {
         let (size_gpu, rgb_gpu) = render_offscreen_tiled(&shared, &src, &edits, tile).unwrap();
         let (size_cpu, rgb_cpu) = compose_rgb(&img, Some(&mask), &edits);
@@ -78,7 +71,8 @@ fn eksport_gpu_z_przezroczystoscia_zgodny_z_cpu() {
     stamp_circle(&mut mask, [w, h], [40.0, 40.0], 20.0, false);
     fill_rect(&mut mask, [w, h], PxRect { x0: 90, y0: 10, x1: 120, y1: 40 }, 100);
     let gpu_doc = DocGpu::new(&shared, &[MipLevel { size: [w, h], data: img.as_raw().clone() }], &mask);
-    let src = OffscreenSource { source_view: gpu_doc.source_view.clone(), mask_view: gpu_doc.mask_view.clone(), size: [w, h], mip_count: 1 };
+    let src =
+        OffscreenSource { source_view: gpu_doc.source_view.clone(), mask_view: gpu_doc.mask_view.clone(), size: [w, h], mip_count: 1 };
     let edits = EditParams { crop: [0.05, 0.0, 0.95, 1.0], margins: [6, 4, 8, 10], bg_color: None, use_bg_removal: true, overlay: None };
 
     let (size_gpu, gpu_px) = asone_app::renderer::render_offscreen_rgba(&shared, &src, &edits).unwrap();

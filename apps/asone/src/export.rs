@@ -87,11 +87,7 @@ fn finish_image(
 
 /// Obraz wynikowy z GPU: RGBA8 dla formatów z przezroczystością, RGB8 dla JPEG.
 #[cfg(not(target_arch = "wasm32"))]
-fn render(
-    shared: &crate::renderer::GpuShared,
-    item: &ExportItem,
-    format: OutputFormat,
-) -> Result<([u32; 2], Vec<u8>), String> {
+fn render(shared: &crate::renderer::GpuShared, item: &ExportItem, format: OutputFormat) -> Result<([u32; 2], Vec<u8>), String> {
     if format.has_alpha() {
         crate::renderer::render_offscreen_rgba(shared, &item.gpu, &item.edits)
     } else {
@@ -138,10 +134,7 @@ pub fn start_export(
             && let Err(e) = std::fs::create_dir_all(&settings.out_dir)
         {
             for item in &items {
-                send(ExportMsg::Failed {
-                    file_name: item.file_name.clone(),
-                    error: format!("Nie można utworzyć folderu: {e}"),
-                });
+                send(ExportMsg::Failed { file_name: item.file_name.clone(), error: format!("Nie można utworzyć folderu: {e}") });
             }
             send(ExportMsg::Finished { elapsed: started.elapsed() });
             return;
@@ -409,7 +402,8 @@ mod tests {
         let err = replace_with_backup(&target, b"trzeci", |_| Err("Kosz: brak".into())).unwrap_err();
         assert!(err.contains("Kosz: brak"), "{err}");
         assert_eq!(std::fs::read(&target).unwrap(), b"nowy");
-        let leftovers = std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".part")).count();
+        let leftovers =
+            std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".part")).count();
         assert_eq!(leftovers, 0);
 
         // Uprawnienia oryginału zostają (prywatny plik nie staje się czytelny dla innych).

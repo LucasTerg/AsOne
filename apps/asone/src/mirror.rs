@@ -119,9 +119,8 @@ pub fn remove_stale_parts(dest: &Path) {
         if !is_part_of(&entry.file_name().to_string_lossy(), &name) {
             continue;
         }
-        let stale = entry
-            .metadata()
-            .is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age >= STALE)));
+        let stale =
+            entry.metadata().is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age >= STALE)));
         if stale && !in_use(&entry.path()) {
             let _ = std::fs::remove_file(entry.path());
         }

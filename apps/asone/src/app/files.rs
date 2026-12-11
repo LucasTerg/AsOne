@@ -70,10 +70,7 @@ impl AsOneApp {
             let dropped_files = paths.iter().filter(|p| !p.is_dir()).count();
             let expanded = asone_core::imageio::expand_paths(paths.clone());
             let from_files = expanded.iter().filter(|p| paths.contains(p)).count();
-            self.add_sources(
-                expanded.into_iter().map(ImageSource::Path).collect(),
-                dropped_files.saturating_sub(from_files),
-            );
+            self.add_sources(expanded.into_iter().map(ImageSource::Path).collect(), dropped_files.saturating_sub(from_files));
         }
     }
 
@@ -341,11 +338,8 @@ impl AsOneApp {
         match result {
             Ok(()) => {
                 self.remove_docs(ids);
-                let msg = if trash {
-                    t!("Przeniesiono do kosza: {n}", n = paths.len())
-                } else {
-                    t!("Usunięto trwale: {n}", n = paths.len())
-                };
+                let msg =
+                    if trash { t!("Przeniesiono do kosza: {n}", n = paths.len()) } else { t!("Usunięto trwale: {n}", n = paths.len()) };
                 self.toast(msg, false);
             }
             Err(e) => self.toast(e, true),
@@ -373,9 +367,7 @@ impl AsOneApp {
             return Some(dir.clone());
         }
         let sub = self.settings.out_subfolder_name();
-        open.iter()
-            .chain(self.order.iter())
-            .find_map(|id| self.docs.get(id)?.source.path()?.parent().map(|p| p.join(&sub)))
+        open.iter().chain(self.order.iter()).find_map(|id| self.docs.get(id)?.source.path()?.parent().map(|p| p.join(&sub)))
     }
 
     pub(super) fn export_blocker(&self, open: &[DocId]) -> Option<&'static str> {
@@ -422,10 +414,8 @@ impl AsOneApp {
         }
         let start = self.settings.start_number.max(1) as usize;
         let naming = self.naming_options();
-        let files: Vec<(PathBuf, Option<u8>)> = open
-            .iter()
-            .filter_map(|id| self.docs.get(id).and_then(|d| Some((d.source.path()?.to_path_buf(), d.version))))
-            .collect();
+        let files: Vec<(PathBuf, Option<u8>)> =
+            open.iter().filter_map(|id| self.docs.get(id).and_then(|d| Some((d.source.path()?.to_path_buf(), d.version)))).collect();
         let plans = asone_core::rename::plan_rename_with(&self.base_name, start, &files, &naming);
         self.dialogs.rename = Some(open.iter().copied().zip(plans).collect());
     }
@@ -457,7 +447,9 @@ impl AsOneApp {
         }
         match errors.as_slice() {
             [] => self.toast(t!("Zmieniono nazwy plików: {n}", n = changed), false),
-            [first, ..] => self.toast(t!("Zmieniono: {n} · błędy: {errors} – {first}", n = changed, errors = errors.len(), first = first), true),
+            [first, ..] => {
+                self.toast(t!("Zmieniono: {n} · błędy: {errors} – {first}", n = changed, errors = errors.len(), first = first), true)
+            }
         }
     }
 
@@ -615,15 +607,7 @@ impl AsOneApp {
         };
         let started_name = self.base_name.clone();
         let started_name_epoch = self.name_epoch;
-        self.export = Some(ExportJob {
-            rx,
-            total,
-            entries: Vec::new(),
-            out_dir,
-            archive_stem,
-            started_name,
-            started_name_epoch,
-        });
+        self.export = Some(ExportJob { rx, total, entries: Vec::new(), out_dir, archive_stem, started_name, started_name_epoch });
     }
 
     /// „Spakuj do ZIP” z okna raportu: pliki właśnie zapisane.

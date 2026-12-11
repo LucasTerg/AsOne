@@ -29,12 +29,7 @@ pub fn plan_rename(base_name: &str, start: usize, files: &[(PathBuf, Option<u8>)
 }
 
 /// Jak [`plan_rename`], z pełnymi opcjami formatowania nazw (data, zera wiodące, separator itd.).
-pub fn plan_rename_with(
-    base_name: &str,
-    start: usize,
-    files: &[(PathBuf, Option<u8>)],
-    opts: &NamingOptions,
-) -> Vec<RenamePlan> {
+pub fn plan_rename_with(base_name: &str, start: usize, files: &[(PathBuf, Option<u8>)], opts: &NamingOptions) -> Vec<RenamePlan> {
     files
         .iter()
         .enumerate()
@@ -93,11 +88,8 @@ pub fn rename_files(plans: &[RenamePlan]) -> Vec<Result<PathBuf, String>> {
             std::fs::rename(&temp, &p.to).map(|()| p.to.clone()).map_err(|e| format!("{}: {e}", file_name(&p.to)))
         };
         if outcome.is_err() && std::fs::rename(&temp, &p.from).is_err() {
-            results[i] = Some(Err(format!(
-                "{}: nie udało się przywrócić nazwy – plik jest teraz jako {}",
-                file_name(&p.from),
-                temp.display()
-            )));
+            results[i] =
+                Some(Err(format!("{}: nie udało się przywrócić nazwy – plik jest teraz jako {}", file_name(&p.from), temp.display())));
             continue;
         }
         results[i] = Some(outcome);

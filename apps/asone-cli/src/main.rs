@@ -146,10 +146,7 @@ fn export(args: ExportArgs) -> Result<bool, String> {
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
     } else {
-        eprintln!(
-            "Zapisano {}/{} plików ({}) do {}",
-            report["saved"], entries.len(), asone_core::jpeg::ENCODER_NAME, out_dir.display()
-        );
+        eprintln!("Zapisano {}/{} plików ({}) do {}", report["saved"], entries.len(), asone_core::jpeg::ENCODER_NAME, out_dir.display());
     }
     Ok(report["failed"] == 0)
 }

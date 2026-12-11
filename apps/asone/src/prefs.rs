@@ -221,35 +221,26 @@ fn interface_page(ui: &mut Ui, s: &mut Settings) {
     egui::Grid::new("prefs_interface").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
         // Opis w obu językach – do znalezienia także przy niezrozumiałym języku.
         row(ui, "Język / Language", |ui| {
-            egui::ComboBox::from_id_salt("language")
-                .width(220.0)
-                .selected_text(s.language.label())
-                .show_ui(ui, |ui| {
-                    for lang in crate::i18n::Language::ALL {
-                        ui.selectable_value(&mut s.language, lang, lang.label());
-                    }
-                });
+            egui::ComboBox::from_id_salt("language").width(220.0).selected_text(s.language.label()).show_ui(ui, |ui| {
+                for lang in crate::i18n::Language::ALL {
+                    ui.selectable_value(&mut s.language, lang, lang.label());
+                }
+            });
         });
         row(ui, "Motyw", |ui| {
-            egui::ComboBox::from_id_salt("theme")
-                .width(220.0)
-                .selected_text(s.theme.label())
-                .show_ui(ui, |ui| {
-                    for kind in ThemeKind::ALL {
-                        ui.selectable_value(&mut s.theme, kind, kind.label());
-                    }
-                });
+            egui::ComboBox::from_id_salt("theme").width(220.0).selected_text(s.theme.label()).show_ui(ui, |ui| {
+                for kind in ThemeKind::ALL {
+                    ui.selectable_value(&mut s.theme, kind, kind.label());
+                }
+            });
         });
         row(ui, t!("Kolor płótna"), |ui| {
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("canvas")
-                    .width(150.0)
-                    .selected_text(s.canvas_color.label())
-                    .show_ui(ui, |ui| {
-                        for c in CanvasColor::ALL {
-                            ui.selectable_value(&mut s.canvas_color, c, c.label());
-                        }
-                    });
+                egui::ComboBox::from_id_salt("canvas").width(150.0).selected_text(s.canvas_color.label()).show_ui(ui, |ui| {
+                    for c in CanvasColor::ALL {
+                        ui.selectable_value(&mut s.canvas_color, c, c.label());
+                    }
+                });
                 if s.canvas_color == CanvasColor::Custom {
                     egui::color_picker::color_edit_button_srgb(ui, &mut s.canvas_custom);
                     let [r, g, b] = s.canvas_custom;
@@ -258,14 +249,11 @@ fn interface_page(ui: &mut Ui, s: &mut Settings) {
             });
         });
         row(ui, t!("Skala interfejsu"), |ui| {
-            egui::ComboBox::from_id_salt("ui_scale")
-                .width(120.0)
-                .selected_text(format!("{} %", s.ui_scale))
-                .show_ui(ui, |ui| {
-                    for v in UI_SCALES {
-                        ui.selectable_value(&mut s.ui_scale, v, format!("{v} %"));
-                    }
-                });
+            egui::ComboBox::from_id_salt("ui_scale").width(120.0).selected_text(format!("{} %", s.ui_scale)).show_ui(ui, |ui| {
+                for v in UI_SCALES {
+                    ui.selectable_value(&mut s.ui_scale, v, format!("{v} %"));
+                }
+            });
         });
         row(ui, t!("Zakładki zdjęć"), |ui| {
             ui.horizontal(|ui| {
@@ -295,11 +283,10 @@ fn interface_page(ui: &mut Ui, s: &mut Settings) {
         if crate::platform::CAN_SINGLE_INSTANCE {
             row(ui, "", |ui| {
                 ui.vertical(|ui| {
-                    ui.checkbox(&mut s.single_instance, t!("Jedno okno programu"))
-                        .on_hover_text(t!(
-                            "Zdjęcia otwierane z menedżera plików (np. „Otwórz za pomocą” w Dolphinie), gdy AsOne już działa, \
+                    ui.checkbox(&mut s.single_instance, t!("Jedno okno programu")).on_hover_text(t!(
+                        "Zdjęcia otwierane z menedżera plików (np. „Otwórz za pomocą” w Dolphinie), gdy AsOne już działa, \
                              trafiają do otwartego okna zamiast do nowego. Wyłączone – każde otwarcie to osobne okno."
-                        ));
+                    ));
                     if s.single_instance && waiting_for_older_window() {
                         ui.colored_label(
                             theme::p().text_dim,
@@ -382,16 +369,18 @@ fn export_page(ui: &mut Ui, s: &mut Settings) {
         });
         row(ui, t!("Ramka przy zmniejszaniu"), |ui| {
             ui.vertical(|ui| {
-                ui.checkbox(&mut s.keep_frame, t!("zachowaj ramkę w pełnych pikselach"))
-                    .on_hover_text(t!(
-                        "Gdy zdjęcie z marginesami trzeba zmniejszyć (limit wymiarów, „Max dłuższy bok”), \
+                ui.checkbox(&mut s.keep_frame, t!("zachowaj ramkę w pełnych pikselach")).on_hover_text(t!(
+                    "Gdy zdjęcie z marginesami trzeba zmniejszyć (limit wymiarów, „Max dłuższy bok”), \
                          marginesy do {max} px zostają w pliku dokładnie takie, jak ustawione (np. ramka 5 px), \
                          a zmniejsza się samo zdjęcie. Większe marginesy (np. kwadrat 1:1) skalują się razem ze zdjęciem.",
-                        max = asone_core::finish::FRAME_MAX
-                    ));
+                    max = asone_core::finish::FRAME_MAX
+                ));
                 ui.colored_label(
                     pal.text_dim,
-                    t!("np. ramka 5 px na zdjęciu 4000×5000 → plik 2880×3600 z ramką 5 px (ramki do {max} px)", max = asone_core::finish::FRAME_MAX),
+                    t!(
+                        "np. ramka 5 px na zdjęciu 4000×5000 → plik 2880×3600 z ramką 5 px (ramki do {max} px)",
+                        max = asone_core::finish::FRAME_MAX
+                    ),
                 );
             });
         });
@@ -492,48 +481,36 @@ fn naming_page(ui: &mut Ui, s: &mut Settings, hover_paste_paused: bool, result: 
         });
         row(ui, t!("Format daty"), |ui| {
             ui.add_enabled_ui(s.append_date, |ui| {
-                egui::ComboBox::from_id_salt("date_format")
-                    .width(240.0)
-                    .selected_text(s.date_format.label())
-                    .show_ui(ui, |ui| {
-                        for fmt in DateFormatPref::ALL {
-                            ui.selectable_value(&mut s.date_format, fmt, fmt.label());
-                        }
-                    });
+                egui::ComboBox::from_id_salt("date_format").width(240.0).selected_text(s.date_format.label()).show_ui(ui, |ui| {
+                    for fmt in DateFormatPref::ALL {
+                        ui.selectable_value(&mut s.date_format, fmt, fmt.label());
+                    }
+                });
             });
         });
         row(ui, t!("Miejsce daty"), |ui| {
             ui.add_enabled_ui(s.append_date, |ui| {
-                egui::ComboBox::from_id_salt("date_position")
-                    .width(260.0)
-                    .selected_text(s.date_position.label())
-                    .show_ui(ui, |ui| {
-                        for pos in DatePositionPref::ALL {
-                            ui.selectable_value(&mut s.date_position, pos, pos.label());
-                        }
-                    });
+                egui::ComboBox::from_id_salt("date_position").width(260.0).selected_text(s.date_position.label()).show_ui(ui, |ui| {
+                    for pos in DatePositionPref::ALL {
+                        ui.selectable_value(&mut s.date_position, pos, pos.label());
+                    }
+                });
             });
         });
         row(ui, t!("Numeracja"), |ui| {
             s.number_pad = s.number_pad.clamp(1, 3);
-            egui::ComboBox::from_id_salt("number_pad")
-                .width(200.0)
-                .selected_text(pad_label(s.number_pad))
-                .show_ui(ui, |ui| {
-                    for pad in [1u8, 2, 3] {
-                        ui.selectable_value(&mut s.number_pad, pad, pad_label(pad));
-                    }
-                });
+            egui::ComboBox::from_id_salt("number_pad").width(200.0).selected_text(pad_label(s.number_pad)).show_ui(ui, |ui| {
+                for pad in [1u8, 2, 3] {
+                    ui.selectable_value(&mut s.number_pad, pad, pad_label(pad));
+                }
+            });
         });
         row(ui, t!("Separator"), |ui| {
-            egui::ComboBox::from_id_salt("name_separator")
-                .width(180.0)
-                .selected_text(s.name_separator.label())
-                .show_ui(ui, |ui| {
-                    for sep in SeparatorPref::ALL {
-                        ui.selectable_value(&mut s.name_separator, sep, sep.label());
-                    }
-                });
+            egui::ComboBox::from_id_salt("name_separator").width(180.0).selected_text(s.name_separator.label()).show_ui(ui, |ui| {
+                for sep in SeparatorPref::ALL {
+                    ui.selectable_value(&mut s.name_separator, sep, sep.label());
+                }
+            });
         });
         row(ui, t!("Wielkość liter"), |ui| {
             ui.checkbox(&mut s.name_lowercase, t!("Wszystko małymi literami (np. nazwa-marka-model-1.jpg)"));
@@ -604,7 +581,10 @@ fn retouch_page(ui: &mut Ui, s: &mut Settings, download: Option<&DownloadView>, 
          produktu mogą wyjść rozmyte – wtedy Cofnij nie pomoże, ale „Przywróć oryginał” wczyta plik od nowa."),
     );
     if !crate::ai::AVAILABLE {
-        ui.colored_label(pal.warning, t!("Retusz LaMa działa lokalnie na Linux, Windows, macOS i Androidzie – w tej wersji jest niedostępny."));
+        ui.colored_label(
+            pal.warning,
+            t!("Retusz LaMa działa lokalnie na Linux, Windows, macOS i Androidzie – w tej wersji jest niedostępny."),
+        );
     }
     ui.add_space(8.0);
     ui.checkbox(&mut s.lama_enabled, egui::RichText::new(t!("Używam retuszu LaMa")).strong())
@@ -691,8 +671,9 @@ fn upscale_page(ui: &mut Ui, s: &mut Settings) {
         ui.colored_label(pal.warning, t!("waifu2x działa lokalnie na Linux, Windows, macOS i Androidzie – w tej wersji jest niedostępny."));
     }
     ui.add_space(8.0);
-    ui.checkbox(&mut s.waifu2x_enabled, egui::RichText::new(t!("Używam waifu2x")).strong())
-        .on_hover_text(t!("Odznacz („nie używam”): znikają wszystkie opcje waifu2x – zakładka w „Narzędziach AI” i pozycja w menu zdjęcia."));
+    ui.checkbox(&mut s.waifu2x_enabled, egui::RichText::new(t!("Używam waifu2x")).strong()).on_hover_text(t!(
+        "Odznacz („nie używam”): znikają wszystkie opcje waifu2x – zakładka w „Narzędziach AI” i pozycja w menu zdjęcia."
+    ));
     ui.add_space(6.0);
     let w2x_on = s.waifu2x_enabled;
     egui::Grid::new("prefs_w2x").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
@@ -720,7 +701,9 @@ fn upscale_page(ui: &mut Ui, s: &mut Settings) {
         row_enabled(ui, w2x_on, t!("Modele"), |ui| {
             ui.vertical(|ui| {
                 let dir = models_dir();
-                let count = std::fs::read_dir(&dir).map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "onnx")).count()).unwrap_or(0);
+                let count = std::fs::read_dir(&dir)
+                    .map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "onnx")).count())
+                    .unwrap_or(0);
                 ui.small(t!("{dir} (pobrane warianty: {count})", dir = dir.display(), count = count));
                 ui.horizontal_wrapped(|ui| {
                     ui.hyperlink_to(egui::RichText::new("unlimited.waifu2x.net").small(), "https://unlimited.waifu2x.net/");
@@ -762,12 +745,8 @@ fn replicate_page(ui: &mut Ui, s: &mut Settings, result: &mut PrefsResult) {
         egui::Grid::new("prefs_replicate").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
             row(ui, t!("Klucz API"), |ui| {
                 ui.vertical(|ui| {
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut s.replicate_key)
-                            .password(true)
-                            .hint_text("r8_…")
-                            .desired_width(300.0),
-                    );
+                    let field =
+                        ui.add(egui::TextEdit::singleline(&mut s.replicate_key).password(true).hint_text("r8_…").desired_width(300.0));
                     native_text(ui, &field, crate::platform::TextTarget::ReplicateKey, &s.replicate_key, result);
                     ui.horizontal_wrapped(|ui| {
                         ui.hyperlink_to(egui::RichText::new(t!("utwórz klucz")).small(), "https://replicate.com/account/api-tokens");
@@ -787,7 +766,10 @@ fn replicate_page(ui: &mut Ui, s: &mut Settings, result: &mut PrefsResult) {
                             .small(),
                         );
                     } else {
-                        ui.colored_label(pal.ok(), egui::RichText::new(t!("✔ zapisany klucz {key}", key = crate::settings::masked_key(&key))).small());
+                        ui.colored_label(
+                            pal.ok(),
+                            egui::RichText::new(t!("✔ zapisany klucz {key}", key = crate::settings::masked_key(&key))).small(),
+                        );
                     }
                     ui.small(t!("Klucz wpisany tutaj jest zapisywany tylko lokalnie, w ustawieniach AsOne."));
                 });
@@ -796,7 +778,11 @@ fn replicate_page(ui: &mut Ui, s: &mut Settings, result: &mut PrefsResult) {
                 ui.vertical(|ui| {
                     for model in EditModel::ALL {
                         ui.horizontal(|ui| {
-                            ui.radio_value(&mut s.replicate_model, model, t!("{model} – {price} za obraz", model = model.label(), price = model.price()));
+                            ui.radio_value(
+                                &mut s.replicate_model,
+                                model,
+                                t!("{model} – {price} za obraz", model = model.label(), price = model.price()),
+                            );
                             ui.hyperlink_to(egui::RichText::new("strona").small(), model.page_url());
                         });
                     }
@@ -850,7 +836,10 @@ fn online_rows(ui: &mut Ui, s: &mut Settings, result: &mut PrefsResult) {
             let key = s.fal_api_key();
             if !key.is_empty() {
                 let from = if s.fal_key.trim().is_empty() { t!(" – ze zmiennej FAL_KEY") } else { "" };
-                ui.colored_label(pal.ok(), egui::RichText::new(format!("{}{from}", t!("✔ zapisany klucz {key}", key = crate::settings::masked_key(&key)))).small());
+                ui.colored_label(
+                    pal.ok(),
+                    egui::RichText::new(format!("{}{from}", t!("✔ zapisany klucz {key}", key = crate::settings::masked_key(&key)))).small(),
+                );
             }
         });
     });
@@ -899,14 +888,11 @@ fn ai_page(ui: &mut Ui, s: &mut Settings, download: Option<&DownloadView>, resul
     egui::Grid::new("prefs_ai").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
         row(ui, t!("Model"), |ui| {
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("ai_model")
-                    .width(220.0)
-                    .selected_text(s.ai_model.label())
-                    .show_ui(ui, |ui| {
-                        for m in AiModel::ALL.into_iter().filter(|m| crate::ai::model_available(*m)) {
-                            ui.selectable_value(&mut s.ai_model, m, m.label());
-                        }
-                    });
+                egui::ComboBox::from_id_salt("ai_model").width(220.0).selected_text(s.ai_model.label()).show_ui(ui, |ui| {
+                    for m in AiModel::ALL.into_iter().filter(|m| crate::ai::model_available(*m)) {
+                        ui.selectable_value(&mut s.ai_model, m, m.label());
+                    }
+                });
                 ui.hyperlink_to(t!("strona modelu"), s.ai_model.page_url());
             });
         });
@@ -942,11 +928,7 @@ fn ai_page(ui: &mut Ui, s: &mut Settings, download: Option<&DownloadView>, resul
                     AiModel::Rmbg14 => &mut s.ai_path_14,
                     AiModel::Rmbg20 | AiModel::Rmbg30Fal => &mut s.ai_path_20,
                 };
-                ui.add(
-                    egui::TextEdit::singleline(field)
-                        .hint_text(default.display().to_string())
-                        .desired_width(300.0),
-                );
+                ui.add(egui::TextEdit::singleline(field).hint_text(default.display().to_string()).desired_width(300.0));
                 if crate::platform::CAN_PICK_FOLDER && ui.button(t!("Wybierz…")).clicked() {
                     result.pick_model = Some(ModelFile::Rmbg(s.ai_model));
                 }

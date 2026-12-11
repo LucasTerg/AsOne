@@ -139,15 +139,13 @@ const AI_TOOLS: &[(&str, &str)] = &[
 
 fn find_known<'a>(text: &str, table: &'a [(&str, &str)]) -> Option<&'a str> {
     let lower = text.to_lowercase();
-    table.iter().find(|(needle, _)| {
-        // „pap” tylko jako osobne słowo (nie w środku innych wyrazów).
-        if needle.len() <= 4 {
-            lower.split(|c: char| !c.is_alphanumeric()).any(|w| w == *needle)
-        } else {
-            lower.contains(needle)
-        }
-    })
-    .map(|(_, name)| *name)
+    table
+        .iter()
+        .find(|(needle, _)| {
+            // „pap” tylko jako osobne słowo (nie w środku innych wyrazów).
+            if needle.len() <= 4 { lower.split(|c: char| !c.is_alphanumeric()).any(|w| w == *needle) } else { lower.contains(needle) }
+        })
+        .map(|(_, name)| *name)
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -167,11 +165,7 @@ fn latin1_or_utf8(b: &[u8]) -> String {
 fn clean(s: &str) -> String {
     let s: String = s.chars().map(|c| if c.is_control() && c != '\n' { ' ' } else { c }).collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if s.chars().count() > 400 {
-        format!("{}…", s.chars().take(400).collect::<String>())
-    } else {
-        s
-    }
+    if s.chars().count() > 400 { format!("{}…", s.chars().take(400).collect::<String>()) } else { s }
 }
 
 /// Czyta metadane z bajtów pliku.
@@ -195,10 +189,7 @@ pub fn read_metadata(bytes: &[u8]) -> MetaReport {
     if find(bytes, b"jumb").is_some() && find(bytes, b"c2pa").is_some() {
         // „trainedAlgorithmicMedia” i „compositeWithTrainedAlgorithmicMedia”.
         let ai = find(bytes, b"rainedAlgorithmicMedia").is_some();
-        r.notice(
-            NoticeKind::Info,
-            "Content Credentials (C2PA) – podpisany zapis pochodzenia i edycji (aparaty, Adobe, generatory AI)",
-        );
+        r.notice(NoticeKind::Info, "Content Credentials (C2PA) – podpisany zapis pochodzenia i edycji (aparaty, Adobe, generatory AI)");
         if ai {
             r.notice(NoticeKind::Ai, "C2PA: obraz oznaczony jako wygenerowany przez AI (trainedAlgorithmicMedia)");
         }
@@ -440,9 +431,7 @@ fn read_png_chunks(b: &[u8], r: &mut MetaReport, software: &mut Vec<String>) {
         let data = &b[start..end];
         let text = match kind {
             b"tEXt" => data.iter().position(|&c| c == 0).map(|z| (latin1_or_utf8(&data[..z]), latin1_or_utf8(&data[z + 1..]))),
-            b"zTXt" => data.iter().position(|&c| c == 0).and_then(|z| {
-                inflate(data.get(z + 2..)?).map(|t| (latin1_or_utf8(&data[..z]), t))
-            }),
+            b"zTXt" => data.iter().position(|&c| c == 0).and_then(|z| inflate(data.get(z + 2..)?).map(|t| (latin1_or_utf8(&data[..z]), t))),
             b"iTXt" => data.iter().position(|&c| c == 0).and_then(|z| {
                 let key = latin1_or_utf8(&data[..z]);
                 let compressed = *data.get(z + 1)? == 1;
@@ -465,9 +454,7 @@ fn read_png_chunks(b: &[u8], r: &mut MetaReport, software: &mut Vec<String>) {
             && key != "XML:com.adobe.xmp"
         {
             let k = key.to_lowercase();
-            if ["parameters", "prompt", "workflow", "negative_prompt", "sd-metadata", "invokeai_metadata", "dream"]
-                .contains(&k.as_str())
-            {
+            if ["parameters", "prompt", "workflow", "negative_prompt", "sd-metadata", "invokeai_metadata", "dream"].contains(&k.as_str()) {
                 r.notice(NoticeKind::Ai, format!("PNG zawiera parametry generowania AI („{key}”)"));
             }
             if k == "software" {
@@ -604,15 +591,24 @@ fn read_xmp(xmp: &str, r: &mut MetaReport, rights: &mut Vec<String>, people: &mu
     for (prop, label) in XMP_PROPS {
         let Some(value) = xmp_prop(xmp, prop) else { continue };
         match *prop {
-            "dc:rights" | "xmpRights:UsageTerms" | "xmpRights:WebStatement" | "xmpRights:Owner" | "plus:LicensorName"
-            | "plus:LicensorURL" | "photoshop:Credit" | "photoshop:Source" => rights.push(value.clone()),
+            "dc:rights"
+            | "xmpRights:UsageTerms"
+            | "xmpRights:WebStatement"
+            | "xmpRights:Owner"
+            | "plus:LicensorName"
+            | "plus:LicensorURL"
+            | "photoshop:Credit"
+            | "photoshop:Source" => rights.push(value.clone()),
             "dc:creator" => people.push(value.clone()),
             "xmp:CreatorTool" | "Iptc4xmpExt:AISystemUsed" => software.push(value.clone()),
             "xmpRights:Marked" if value.eq_ignore_ascii_case("true") => {
                 r.notice(NoticeKind::Rights, "Oznaczone jako zastrzeżone prawem autorskim (xmpRights:Marked)");
             }
             "Iptc4xmpExt:DigitalSourceType" if value.to_lowercase().contains("trainedalgorithmicmedia") => {
-                r.notice(NoticeKind::Ai, format!("IPTC: obraz wygenerowany lub zmieniony przez AI ({})", value.rsplit('/').next().unwrap_or(&value)));
+                r.notice(
+                    NoticeKind::Ai,
+                    format!("IPTC: obraz wygenerowany lub zmieniony przez AI ({})", value.rsplit('/').next().unwrap_or(&value)),
+                );
             }
             "exif:GPSLatitude" => r.notice(NoticeKind::Location, "Lokalizacja GPS w XMP"),
             "aux:SerialNumber" | "exifEX:BodySerialNumber" => r.notice(NoticeKind::Personal, format!("Numer seryjny aparatu: {value}")),

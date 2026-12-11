@@ -213,10 +213,8 @@ fn canvas_menu(
         let enabled = save == SaveMenu::Ready;
         let response = ui.add_enabled(enabled, egui::Button::new(t!("Zapisz (nadpisz plik na dysku)")));
         let response = if enabled {
-            response.on_hover_text(t!(
-                "Zapisuje kadr, marginesy, tło i warstwę do otwartego pliku, w jego formacie. \
-                 Poprzednia wersja trafia do kosza; potem zdjęcie wczytuje się z dysku od nowa."
-            ))
+            response.on_hover_text(t!("Zapisuje kadr, marginesy, tło i warstwę do otwartego pliku, w jego formacie. \
+                 Poprzednia wersja trafia do kosza; potem zdjęcie wczytuje się z dysku od nowa."))
         } else {
             response.on_disabled_hover_text(t!("W tym formacie (np. AVIF) nie zapiszę – użyj „Zapisz z zakładek”."))
         };
@@ -245,7 +243,8 @@ fn canvas_menu(
     }
     ui.separator();
     if lama {
-        let label = if has_selection { t!("Usuń obiekt z zaznaczenia (LaMa)") } else { t!("Usuń obiekt (LaMa) – zaznacz narzędziem M") };
+        let label =
+            if has_selection { t!("Usuń obiekt z zaznaczenia (LaMa)") } else { t!("Usuń obiekt (LaMa) – zaznacz narzędziem M") };
         item(ui, has_selection, label, CanvasAction::Inpaint);
     }
     if waifu2x {
@@ -388,11 +387,19 @@ fn drag_crop(drag: &CropDrag, cur: [f32; 2], src: [u32; 2]) -> PxRect {
     let (mut ax, mut bx) = (clamp_x(x0.min(x1)), clamp_x(x0.max(x1)));
     let (mut ay, mut by) = (clamp_y(y0.min(y1)), clamp_y(y0.max(y1)));
     if bx <= ax {
-        if ax >= src[0] { ax = src[0] - 1 } else { bx = ax + 1 }
+        if ax >= src[0] {
+            ax = src[0] - 1
+        } else {
+            bx = ax + 1
+        }
         bx = bx.max(ax + 1);
     }
     if by <= ay {
-        if ay >= src[1] { ay = src[1] - 1 } else { by = ay + 1 }
+        if ay >= src[1] {
+            ay = src[1] - 1
+        } else {
+            by = ay + 1
+        }
         by = by.max(ay + 1);
     }
     PxRect { x0: ax, y0: ay, x1: bx, y1: by }
@@ -417,7 +424,9 @@ pub fn photo_ui(
 
     let message = match (&doc.load, gpu) {
         (_, None) => Some((t!("Brak akceleracji GPU (wgpu) – podgląd niedostępny").to_string(), true)),
-        (LoadState::Failed(e), _) => Some((t!("Nie udało się wczytać {name}:\n{error}", name = doc.file_name, error = crate::i18n::tr_core(e)), true)),
+        (LoadState::Failed(e), _) => {
+            Some((t!("Nie udało się wczytać {name}:\n{error}", name = doc.file_name, error = crate::i18n::tr_core(e)), true))
+        }
         (LoadState::NotLoaded | LoadState::Loading, _) => Some((t!("Wczytywanie {name}…", name = doc.file_name), false)),
         (LoadState::Ready, _) => None,
     };
@@ -457,19 +466,18 @@ pub fn photo_ui(
         fit_camera(&mut doc.camera, view_size, extent_origin, layout.out_size);
     }
 
-    let (scroll, zoom_delta, space_down, alt_down, primary_down, secondary_down, latest_pos, press_origin) =
-        ui.input(|i| {
-            (
-                i.smooth_scroll_delta,
-                i.zoom_delta(),
-                i.key_down(Key::Space),
-                i.modifiers.alt,
-                i.pointer.primary_down(),
-                i.pointer.secondary_down(),
-                i.pointer.latest_pos(),
-                i.pointer.press_origin(),
-            )
-        });
+    let (scroll, zoom_delta, space_down, alt_down, primary_down, secondary_down, latest_pos, press_origin) = ui.input(|i| {
+        (
+            i.smooth_scroll_delta,
+            i.zoom_delta(),
+            i.key_down(Key::Space),
+            i.modifiers.alt,
+            i.pointer.primary_down(),
+            i.pointer.secondary_down(),
+            i.pointer.latest_pos(),
+            i.pointer.press_origin(),
+        )
+    });
 
     if response.contains_pointer() {
         let mut factor = zoom_delta;
@@ -508,8 +516,7 @@ pub fn photo_ui(
     }
 
     let panning = response.dragged_by(PointerButton::Middle)
-        || (response.dragged_by(PointerButton::Primary)
-            && (space_down || (tool == Tool::Move && doc.canvas.overlay_drag.is_none())));
+        || (response.dragged_by(PointerButton::Primary) && (space_down || (tool == Tool::Move && doc.canvas.overlay_drag.is_none())));
     if panning {
         doc.camera.pan += response.drag_delta();
     }
@@ -555,18 +562,16 @@ pub fn photo_ui(
         }
         Tool::Crop if tools_active => {
             let c = doc.edits.crop_px(src);
-            let crop_screen = Rect::from_min_max(
-                to_screen([c.x0 as f32, c.y0 as f32]),
-                to_screen([c.x1 as f32, c.y1 as f32]),
-            );
+            let crop_screen = Rect::from_min_max(to_screen([c.x0 as f32, c.y0 as f32]), to_screen([c.x1 as f32, c.y1 as f32]));
             if response.drag_started_by(PointerButton::Primary)
-                && let Some(p) = press_origin {
-                    doc.canvas.crop_drag = Some(CropDrag {
-                        handle: hit_test(crop_screen, p).unwrap_or(CropHandle::New),
-                        start_rect: [c.x0 as f32, c.y0 as f32, c.x1 as f32, c.y1 as f32],
-                        start_ptr: to_src(p),
-                    });
-                }
+                && let Some(p) = press_origin
+            {
+                doc.canvas.crop_drag = Some(CropDrag {
+                    handle: hit_test(crop_screen, p).unwrap_or(CropHandle::New),
+                    start_rect: [c.x0 as f32, c.y0 as f32, c.x1 as f32, c.y1 as f32],
+                    start_ptr: to_src(p),
+                });
+            }
             if let (Some(drag), Some(p)) = (doc.canvas.crop_drag, latest_pos) {
                 if response.dragged_by(PointerButton::Primary) {
                     let r = drag_crop(&drag, to_src(p), src);
@@ -611,9 +616,10 @@ pub fn photo_ui(
                 doc.selection = None;
             }
             if let (Some(anchor), Some(p)) = (doc.canvas.rect_anchor, latest_pos)
-                && response.dragged_by(PointerButton::Primary) {
-                    doc.selection = PxRect::from_points(anchor, to_src(p), src);
-                }
+                && response.dragged_by(PointerButton::Primary)
+            {
+                doc.selection = PxRect::from_points(anchor, to_src(p), src);
+            }
             if response.drag_stopped() {
                 doc.canvas.rect_anchor = None;
             }
@@ -736,16 +742,18 @@ pub fn photo_ui(
         painter.extend(Shape::dashed_line(&pts, Stroke::new(1.0, Color32::BLACK), 4.0, 4.0));
     }
 
-    if tool == Tool::Eraser && !space_down
-        && let Some(p) = response.hover_pos() {
-            let r = (brush.radius * cam.zoom).max(1.5);
-            painter.circle_stroke(p, r, Stroke::new(2.5, Color32::from_black_alpha(160)));
-            painter.circle_stroke(p, r, Stroke::new(1.0, Color32::WHITE));
-            if r < 6.0 {
-                painter.line_segment([p - vec2(4.0, 0.0), p + vec2(4.0, 0.0)], Stroke::new(1.0, Color32::WHITE));
-                painter.line_segment([p - vec2(0.0, 4.0), p + vec2(0.0, 4.0)], Stroke::new(1.0, Color32::WHITE));
-            }
+    if tool == Tool::Eraser
+        && !space_down
+        && let Some(p) = response.hover_pos()
+    {
+        let r = (brush.radius * cam.zoom).max(1.5);
+        painter.circle_stroke(p, r, Stroke::new(2.5, Color32::from_black_alpha(160)));
+        painter.circle_stroke(p, r, Stroke::new(1.0, Color32::WHITE));
+        if r < 6.0 {
+            painter.line_segment([p - vec2(4.0, 0.0), p + vec2(4.0, 0.0)], Stroke::new(1.0, Color32::WHITE));
+            painter.line_segment([p - vec2(0.0, 4.0), p + vec2(0.0, 4.0)], Stroke::new(1.0, Color32::WHITE));
         }
+    }
 
     // --- Praca w tle: przyciemnione zdjęcie i karta na środku ------------------------------
     let busy_label = match (&doc.busy, &doc.ai) {

@@ -22,7 +22,8 @@ use crate::platform::{ImageSource, Tasks};
 pub use crate::settings::AiModel;
 
 /// Czy ta kompilacja potrafi uruchomić model lokalnie (ONNX Runtime: Linux, Windows, macOS, Android).
-pub const AVAILABLE: bool = cfg!(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")));
+pub const AVAILABLE: bool =
+    cfg!(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")));
 /// Czy lokalne modele ONNX mogą liczyć na GPU: DirectML (Windows), CoreML (macOS), WebGPU (Linux –
 /// gdy obok programu jest wtyczka ONNX Runtime, [`crate::webgpu_ep`]). Android liczy na procesorze: na Pixelu 9 Pro
 /// NNAPI (TPU) nie przyjmuje modeli fp32, a WebGPU (Mali) i XNNPACK były wolniejsze od CPU.
@@ -56,7 +57,11 @@ pub enum AiError {
     BackendUnavailable(String),
     Inference(String),
     /// Za mało wolnej pamięci (RAM + swap) na przebieg modelu – w GB.
-    NotEnoughMemory { model: AiModel, need_gb: f32, free_gb: f32 },
+    NotEnoughMemory {
+        model: AiModel,
+        need_gb: f32,
+        free_gb: f32,
+    },
     /// Model online (fal.ai): brak klucza, połączenia, salda…
     Online(String),
 }
@@ -105,9 +110,7 @@ pub fn free_memory_bytes() -> Option<u64> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-        let kb = |key: &str| -> Option<u64> {
-            info.lines().find(|l| l.starts_with(key))?.split_whitespace().nth(1)?.parse().ok()
-        };
+        let kb = |key: &str| -> Option<u64> { info.lines().find(|l| l.starts_with(key))?.split_whitespace().nth(1)?.parse().ok() };
         Some((kb("MemAvailable:")? + kb("SwapFree:").unwrap_or(0)) * 1024)
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -301,11 +304,7 @@ fn build_session_with_eps(
     model: &Path,
     eps: &[ort::ep::ExecutionProviderDispatch],
 ) -> Result<ort::session::Session, String> {
-    builder
-        .with_execution_providers(eps)
-        .map_err(|e| e.to_string())?
-        .commit_from_file(model)
-        .map_err(|e| e.to_string())
+    builder.with_execution_providers(eps).map_err(|e| e.to_string())?.commit_from_file(model).map_err(|e| e.to_string())
 }
 
 /// Sesja na GPU (z CPU dla węzłów, których GPU nie liczy): DirectML na Windows, CoreML na macOS.
@@ -413,11 +412,7 @@ pub(crate) fn test_sample() -> PathBuf {
 #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
 fn run_rmbg(session: &mut ort::session::Session, input: &[f32], model: AiModel) -> Result<GrayImage, String> {
     let err = |e: ort::Error| e.to_string();
-    let output_name = session
-        .outputs()
-        .last()
-        .map(|o| o.name().to_string())
-        .ok_or_else(|| t!("model bez wyjść").to_string())?;
+    let output_name = session.outputs().last().map(|o| o.name().to_string()).ok_or_else(|| t!("model bez wyjść").to_string())?;
     let tensor = ort::value::TensorRef::from_array_view(([1usize, 3, INPUT as usize, INPUT as usize], input)).map_err(err)?;
     let outputs = session.run(ort::inputs![tensor]).map_err(err)?;
     let (_, raw) = outputs[output_name.as_str()].try_extract_tensor::<f32>().map_err(err)?;
@@ -617,11 +612,8 @@ impl AiWorker {
 }
 
 fn run_job(remover: &dyn BackgroundRemover, job: &AiJob) -> Result<Vec<u8>, AiError> {
-    let small = if job.model.is_online() {
-        predict_online(job)?
-    } else {
-        remover.predict_mask(job.model, &job.path, &job.image, job.use_gpu)?
-    };
+    let small =
+        if job.model.is_online() { predict_online(job)? } else { remover.predict_mask(job.model, &job.path, &job.image, job.use_gpu)? };
     let (w, h) = small.dimensions();
     resize_gray(small.as_raw(), [w, h], job.full_size).map_err(AiError::Inference)
 }
@@ -675,13 +667,7 @@ pub fn download_model(model: crate::settings::ModelFile, dest: PathBuf, token: S
 /// Pobranie modelu z `url`, a po błędzie oryginału (nie zapisu na dysk) – z zapasowego serwera, tylko z właściwą
 /// sumą SHA-256.
 #[cfg(all(feature = "ai", any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
-fn fetch_model(
-    model: crate::settings::ModelFile,
-    url: &str,
-    dest: &Path,
-    token: &str,
-    send: &dyn Fn(DownloadMsg),
-) -> Result<(), String> {
+fn fetch_model(model: crate::settings::ModelFile, url: &str, dest: &Path, token: &str, send: &dyn Fn(DownloadMsg)) -> Result<(), String> {
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -700,7 +686,9 @@ fn fetch_model(
         Err(e) => e,
     };
     let _ = std::fs::remove_file(&part);
-    if !matches!(err, FetchError::Local(_)) && let Some((mirror_url, sum)) = crate::mirror::source(model.file_name()) {
+    if !matches!(err, FetchError::Local(_))
+        && let Some((mirror_url, sum)) = crate::mirror::source(model.file_name())
+    {
         send(DownloadMsg::Progress { done: 0, total: None });
         match fetch(&mirror_url, None, &part, send) {
             Ok(got) if got == sum => return finish(),
@@ -711,10 +699,9 @@ fn fetch_model(
     }
     Err(match err {
         FetchError::Http(ureq::Error::StatusCode(401)) => t!("Hugging Face: 401 – brak lub błędny token (klucz API)").to_string(),
-        FetchError::Http(ureq::Error::StatusCode(403)) => t!(
-            "Hugging Face: 403 – zaakceptuj licencję modelu na {url} (zalogowany tym samym kontem co token)",
-            url = model.page_url()
-        ),
+        FetchError::Http(ureq::Error::StatusCode(403)) => {
+            t!("Hugging Face: 403 – zaakceptuj licencję modelu na {url} (zalogowany tym samym kontem co token)", url = model.page_url())
+        }
         FetchError::Http(other) => t!("Pobieranie: {other}", other = other),
         FetchError::Stream(msg) | FetchError::Local(msg) => msg,
     })
@@ -738,11 +725,7 @@ fn fetch(url: &str, auth: Option<&str>, part: &Path, send: &dyn Fn(DownloadMsg))
         req = req.header("Authorization", auth);
     }
     let resp = req.call().map_err(FetchError::Http)?;
-    let total = resp
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
+    let total = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
     let mut reader = resp.into_body().into_reader();
     let mut file = crate::mirror::create_part(part).map_err(|e| FetchError::Local(format!("{}: {e}", part.display())))?;
     let mut hasher = sha2::Sha256::new();
@@ -867,11 +850,8 @@ mod tests {
 
         // Błąd na samym CPU nie ponawia bez sensu przebiegu.
         let mut cpu_only = FallbackSession::new(7u32, false);
-        let err = cpu_only.run_with_fallback::<(), _>(
-            "test",
-            |_| Err("uszkodzony model"),
-            || panic!("nie otwierać ponownie przy błędzie CPU"),
-        );
+        let err =
+            cpu_only.run_with_fallback::<(), _>("test", |_| Err("uszkodzony model"), || panic!("nie otwierać ponownie przy błędzie CPU"));
         assert_eq!(err, Err("uszkodzony model"));
         assert_eq!(cpu_only.into_inner(), 7);
 
@@ -936,12 +916,7 @@ mod tests {
     #[ignore]
     fn rmbg_pamiec() {
         fn status(key: &str) -> String {
-            std::fs::read_to_string("/proc/self/status")
-                .unwrap_or_default()
-                .lines()
-                .find(|l| l.starts_with(key))
-                .unwrap_or("")
-                .to_string()
+            std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().find(|l| l.starts_with(key)).unwrap_or("").to_string()
         }
         let path = PathBuf::from(std::env::var("ASONE_RMBG_MODEL").expect("ASONE_RMBG_MODEL"));
         let model = if std::env::var("ASONE_RMBG_KIND").as_deref() == Ok("20") { AiModel::Rmbg20 } else { AiModel::Rmbg14 };

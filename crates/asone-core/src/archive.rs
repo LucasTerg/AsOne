@@ -6,10 +6,7 @@ use std::path::{Path, PathBuf};
 /// Pakuje pliki do ZIP (bez ponownej kompresji – zdjęcia są już skompresowane).
 /// Powtarzające się nazwy dostają przyrostek `-2`, `-3`…
 pub fn zip_files(files: &[PathBuf], out: &Path) -> Result<usize, String> {
-    let tmp = out.with_file_name(format!(
-        ".{}.part",
-        out.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
-    ));
+    let tmp = out.with_file_name(format!(".{}.part", out.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
     let result = (|| -> Result<usize, String> {
         let file = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
         let mut zip = zip::ZipWriter::new(file);
@@ -42,10 +39,7 @@ fn unique_name(path: &Path, used: &mut std::collections::HashSet<String>) -> Str
         Some((s, e)) => (s.to_string(), format!(".{e}")),
         None => (name.clone(), String::new()),
     };
-    (2..)
-        .map(|i| format!("{stem}-{i}{ext}"))
-        .find(|n| used.insert(n.clone()))
-        .unwrap_or(name)
+    (2..).map(|i| format!("{stem}-{i}{ext}")).find(|n| used.insert(n.clone())).unwrap_or(name)
 }
 
 /// Strona PDF: obraz JPEG (baseline) o podanym rozmiarze w pikselach.
@@ -84,11 +78,7 @@ pub fn images_to_pdf(pages: &[PdfPage]) -> Vec<u8> {
         );
         debug_assert_eq!(offsets.len(), pid);
         let content = format!("q {pw:.2} 0 0 {ph:.2} 0 0 cm /Im{i} Do Q");
-        obj(
-            &mut out,
-            &mut offsets,
-            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).as_bytes(),
-        );
+        obj(&mut out, &mut offsets, format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).as_bytes());
         let mut image = format!(
             "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
             p.size[0],
@@ -105,9 +95,7 @@ pub fn images_to_pdf(pages: &[PdfPage]) -> Vec<u8> {
     for off in &offsets {
         out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
     }
-    out.extend_from_slice(
-        format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1).as_bytes(),
-    );
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1).as_bytes());
     out
 }
 

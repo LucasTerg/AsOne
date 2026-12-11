@@ -213,7 +213,12 @@ impl Loader {
                 let size = [img.width(), img.height()];
                 let new = [size[0] * variant.scale, size[1] * variant.scale];
                 if new[0].max(new[1]) > gpu.max_texture_dim {
-                    return Err(t!("wynik {w}×{h} px przekracza limit karty graficznej ({max} px)", w = new[0], h = new[1], max = gpu.max_texture_dim));
+                    return Err(t!(
+                        "wynik {w}×{h} px przekracza limit karty graficznej ({max} px)",
+                        w = new[0],
+                        h = new[1],
+                        max = gpu.max_texture_dim
+                    ));
                 }
                 let out = crate::waifu2x::upscale(&img, variant, use_gpu, Some(&progress))?;
                 drop(img);
@@ -273,10 +278,7 @@ fn thumbnail(img: &RgbaImage) -> Result<egui::ColorImage, String> {
     let (w, h) = img.dimensions();
     let size = fit_within([w, h], THUMB_SIZE);
     let small = resize_rgba(img, size, lanczos3())?;
-    Ok(egui::ColorImage::from_rgba_unmultiplied(
-        [size[0] as usize, size[1] as usize],
-        small.as_raw(),
-    ))
+    Ok(egui::ColorImage::from_rgba_unmultiplied([size[0] as usize, size[1] as usize], small.as_raw()))
 }
 
 /// Zdjęcie gotowe do użycia przez GPU (ta sama funkcja służy eksportowi w przeglądarce,
@@ -286,11 +288,7 @@ pub fn decode_for_gpu(source: &ImageSource, max_texture_dim: u32) -> Result<(Rgb
     let original = [img.width(), img.height()];
     // Za duże dla GPU? Zmniejszamy do limitu tekstury (rzadkie: > 16k px, w przeglądarce > 4–8k).
     let limited = fit_within(original, max_texture_dim);
-    if limited == original {
-        Ok((img, None))
-    } else {
-        Ok((resize_rgba(&img, limited, lanczos3())?, Some(original)))
-    }
+    if limited == original { Ok((img, None)) } else { Ok((resize_rgba(&img, limited, lanczos3())?, Some(original))) }
 }
 
 struct FullLoad {
@@ -336,12 +334,7 @@ fn new_content(gpu: &GpuShared, id: DocId, image: RgbaImage, ai: bool) -> Result
 }
 
 /// Tekstura z mipmapami, maska (z kanału alfa) i kopia dla AI z gotowego obrazu.
-fn full_from_image(
-    gpu: &GpuShared,
-    img: RgbaImage,
-    downscaled_from: Option<[u32; 2]>,
-    mask: Option<Vec<u8>>,
-) -> Result<FullLoad, String> {
+fn full_from_image(gpu: &GpuShared, img: RgbaImage, downscaled_from: Option<[u32; 2]>, mask: Option<Vec<u8>>) -> Result<FullLoad, String> {
     let size = [img.width(), img.height()];
 
     // Maska: podana (retusz – bez zmian), z kanału alfa pliku (przezroczystość) albo 255.
@@ -354,11 +347,7 @@ fn full_from_image(
         }
     };
 
-    let ai_proxy = Arc::new(resize_rgba(
-        &img,
-        fit_within(size, AI_PROXY_SIZE),
-        fr::ResizeAlg::Convolution(fr::FilterType::Bilinear),
-    )?);
+    let ai_proxy = Arc::new(resize_rgba(&img, fit_within(size, AI_PROXY_SIZE), fr::ResizeAlg::Convolution(fr::FilterType::Bilinear))?);
 
     let levels = build_mips(img)?;
     let doc_gpu = DocGpu::new(gpu, &levels, &mask);
@@ -373,11 +362,8 @@ fn build_mips(img: RgbaImage) -> Result<Vec<MipLevel>, String> {
     let mut size = [w, h];
     loop {
         let next = [(size[0] / 2).max(1), (size[1] / 2).max(1)];
-        let smaller = if size == [1, 1] {
-            None
-        } else {
-            Some(resize_rgba(&current, next, fr::ResizeAlg::Convolution(fr::FilterType::Box))?)
-        };
+        let smaller =
+            if size == [1, 1] { None } else { Some(resize_rgba(&current, next, fr::ResizeAlg::Convolution(fr::FilterType::Box))?) };
         levels.push(MipLevel { size, data: current.into_raw() });
         match smaller {
             Some(s) => {

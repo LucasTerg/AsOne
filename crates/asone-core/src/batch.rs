@@ -1,8 +1,8 @@
 //! Eksport wsadowy bez GUI (CLI, MCP): te same nazwy, parametry i kompresja co „Zapisz z zakładek”.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use image::RgbaImage;
 
@@ -189,13 +189,7 @@ pub fn export_batch(
                         })
                     }),
             };
-            let entry = BatchEntry {
-                index: opts.start_number + i,
-                source: inputs[i].clone(),
-                file_name: names[i].clone(),
-                output,
-                result,
-            };
+            let entry = BatchEntry { index: opts.start_number + i, source: inputs[i].clone(), file_name: names[i].clone(), output, result };
             on_done(&entry);
             results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(entry);
         }
@@ -206,12 +200,7 @@ pub fn export_batch(
         }
         work();
     });
-    results
-        .into_inner()
-        .unwrap_or_else(|e| e.into_inner())
-        .into_iter()
-        .flatten()
-        .collect()
+    results.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().flatten().collect()
 }
 
 #[cfg(test)]
@@ -247,12 +236,7 @@ mod tests {
             RgbaImage::from_pixel(w, h, image::Rgba([200, 10, 10, 255])).save(&p).unwrap();
             inputs.push(p);
         }
-        let opts = BatchOptions {
-            base_name: "Żółte buty".into(),
-            max_long_side: Some(100),
-            square: true,
-            ..Default::default()
-        };
+        let opts = BatchOptions { base_name: "Żółte buty".into(), max_long_side: Some(100), square: true, ..Default::default() };
         let out = dir.join("web");
         let entries = export_batch(&inputs, &out, &opts, 4, |_| {});
         assert_eq!(entries.len(), 2);

@@ -834,11 +834,7 @@ impl Settings {
         }
         // Sprawdź inne standardowe lokalizacje (np. uruchomienie w Flatpaku, dev lub home)
         if let Some(user_home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
-            for sub in [
-                ".local/share/asone/models",
-                ".local/share/io.github.lucasterg.asone/models",
-                ".cache/asone/models",
-            ] {
+            for sub in [".local/share/asone/models", ".local/share/io.github.lucasterg.asone/models", ".cache/asone/models"] {
                 let candidate = user_home.join(sub).join(fname);
                 if candidate.is_file() {
                     return candidate;

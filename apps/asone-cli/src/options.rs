@@ -88,7 +88,13 @@ impl EditOptions {
         }
         if let Some(c) = &self.crop {
             let [l, t, r, b]: [f32; 4] = c.as_slice().try_into().map_err(|_| "crop: potrzebne 4 liczby".to_string())?;
-            if !(0.0..=1.0).contains(&l) || !(0.0..=1.0).contains(&t) || !(0.0..=1.0).contains(&r) || !(0.0..=1.0).contains(&b) || l >= r || t >= b {
+            if !(0.0..=1.0).contains(&l)
+                || !(0.0..=1.0).contains(&t)
+                || !(0.0..=1.0).contains(&r)
+                || !(0.0..=1.0).contains(&b)
+                || l >= r
+                || t >= b
+            {
                 return Err("crop: oczekiwano 0 ≤ lewo < prawo ≤ 1 oraz 0 ≤ góra < dół ≤ 1".into());
             }
             edits.crop = [l, t, r, b];

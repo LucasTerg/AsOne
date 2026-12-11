@@ -27,11 +27,7 @@ pub struct Camera {
 
 impl Default for Camera {
     fn default() -> Self {
-        Self {
-            zoom: 1.0,
-            pan: egui::Vec2::ZERO,
-            needs_fit: true,
-        }
+        Self { zoom: 1.0, pan: egui::Vec2::ZERO, needs_fit: true }
     }
 }
 
@@ -195,12 +191,8 @@ impl Document {
         self.commit_history();
         let width = self.src_size().map_or(0, |s| s[0]);
         let mut history = std::mem::take(&mut self.history);
-        let target = crate::history::Target {
-            edits: &mut self.edits,
-            mask_touched: &mut self.mask_touched,
-            mask: &mut self.mask_cpu,
-            width,
-        };
+        let target =
+            crate::history::Target { edits: &mut self.edits, mask_touched: &mut self.mask_touched, mask: &mut self.mask_cpu, width };
         let result = if redo { history.redo(target) } else { history.undo(target) };
         self.history = history;
         match result {

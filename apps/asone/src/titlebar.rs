@@ -2,8 +2,8 @@
 //! (z własnym paskiem) przyciski okna. Bez dekoracji systemowych okno przesuwa się za wolne
 //! miejsce na pasku, a rozmiar zmienia się za krawędzie.
 
-use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Rect, Sense, Stroke, Ui, ViewportCommand, pos2, vec2};
 use egui::viewport::ResizeDirection;
+use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Rect, Sense, Stroke, Ui, ViewportCommand, pos2, vec2};
 
 use crate::settings::{BarStyle, Settings};
 use crate::theme::{self, ThemeKind};
@@ -154,7 +154,13 @@ fn menu_keys(ctx: &egui::Context, buttons: &[egui::Response]) {
     let open = ids.iter().position(|id| egui::Popup::is_id_open(ctx, *id));
     let (alt_key, f10, left, right, esc) = ctx.input(|i| {
         let alt = top().iter().position(|(_, k)| i.modifiers.alt && !i.modifiers.command && i.key_pressed(*k));
-        (alt, i.key_pressed(egui::Key::F10), i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Escape))
+        (
+            alt,
+            i.key_pressed(egui::Key::F10),
+            i.key_pressed(egui::Key::ArrowLeft),
+            i.key_pressed(egui::Key::ArrowRight),
+            i.key_pressed(egui::Key::Escape),
+        )
     });
     let target = if let Some(k) = alt_key {
         Some(k)
@@ -323,9 +329,7 @@ fn menus(ui: &mut Ui, settings: &Settings, state: MenuState, out: &mut Vec<MenuA
             for (k, (name, _)) in top.iter().enumerate() {
                 let title = ui.add(egui::Button::new(egui::RichText::new(*name).color(pal.text_dim)));
                 let bar = egui::containers::menu::MenuConfig::find(ui);
-                let config = egui::containers::menu::MenuConfig::new()
-                    .close_behavior(bar.close_behavior)
-                    .style(bar.style.clone());
+                let config = egui::containers::menu::MenuConfig::new().close_behavior(bar.close_behavior).style(bar.style.clone());
                 let open = title_press(&ctx, &title);
                 // Puszczenie przycisku kończące gest otwarcia nie może zamknąć menu.
                 let opening = title.clicked() && ctx.data(|d| d.get_temp::<bool>(press_gesture_id())).unwrap_or(false);
@@ -392,9 +396,8 @@ pub fn title_bar(ui: &mut Ui, title: &str, settings: &Settings, state: MenuState
     let pal = theme::p();
     let custom = custom_decorations(settings);
     let mut actions = Vec::new();
-    let frame = egui::Frame::NONE
-        .fill(pal.chrome)
-        .inner_margin(egui::Margin { left: 8, right: if custom { 0 } else { 8 }, top: 0, bottom: 0 });
+    let frame =
+        egui::Frame::NONE.fill(pal.chrome).inner_margin(egui::Margin { left: 8, right: if custom { 0 } else { 8 }, top: 0, bottom: 0 });
     egui::Panel::top("title_bar").exact_size(BAR_HEIGHT).resizable(false).frame(frame).show(ui, |ui| {
         let full = ui.max_rect();
         // Cały pasek (razem z marginesami ramki), pod menu i przyciskami.
@@ -469,13 +472,21 @@ pub fn title_bar(ui: &mut Ui, title: &str, settings: &Settings, state: MenuState
                 let is_dark = theme::p().is_dark();
                 let theme_icon = if is_dark { "☀" } else { "🌙" };
                 let theme_tip = if is_dark { t!("Przełącz motyw na jasny") } else { t!("Przełącz motyw na ciemny") };
-                if ui.add(egui::Button::new(egui::RichText::new(theme_icon).size(14.0)).min_size(vec2(24.0, 22.0))).on_hover_text(theme_tip).clicked() {
+                if ui
+                    .add(egui::Button::new(egui::RichText::new(theme_icon).size(14.0)).min_size(vec2(24.0, 22.0)))
+                    .on_hover_text(theme_tip)
+                    .clicked()
+                {
                     let next = if is_dark { ThemeKind::ProLight } else { ThemeKind::AsOne };
                     actions.push(MenuAction::SetTheme(next));
                 }
                 ui.add_space(2.0);
                 // Ikonka wyszukiwania / skrótów klawiszowych
-                if ui.add(egui::Button::new(egui::RichText::new("🔍").size(13.0)).min_size(vec2(24.0, 22.0))).on_hover_text(t!("Szukaj / Skróty klawiszowe")).clicked() {
+                if ui
+                    .add(egui::Button::new(egui::RichText::new("🔍").size(13.0)).min_size(vec2(24.0, 22.0)))
+                    .on_hover_text(t!("Szukaj / Skróty klawiszowe"))
+                    .clicked()
+                {
                     actions.push(MenuAction::Shortcuts);
                 }
                 controls_start = ui.min_rect().left();

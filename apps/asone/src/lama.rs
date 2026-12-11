@@ -32,10 +32,7 @@ pub fn context_rect(sel: PxRect, size: [u32; 2]) -> PxRect {
 /// Zdjęcie z zaznaczonym prostokątem dorysowanym przez LaMa (rozmiar i kanał alfa bez zmian).
 pub fn inpaint(model: &Path, image: &RgbaImage, sel: PxRect, use_gpu: bool) -> Result<RgbaImage, String> {
     if !model.is_file() {
-        return Err(t!(
-            "Brak pliku modelu LaMa: {path} – pobierz go w Ustawienia › Preferencje › Retusz (LaMa)",
-            path = model.display()
-        ));
+        return Err(t!("Brak pliku modelu LaMa: {path} – pobierz go w Ustawienia › Preferencje › Retusz (LaMa)", path = model.display()));
     }
     let size = [image.width(), image.height()];
     let sel = PxRect { x0: sel.x0.min(size[0]), y0: sel.y0.min(size[1]), x1: sel.x1.min(size[0]), y1: sel.y1.min(size[1]) };

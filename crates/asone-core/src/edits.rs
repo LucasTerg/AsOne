@@ -26,13 +26,7 @@ pub struct EditParams {
 
 impl Default for EditParams {
     fn default() -> Self {
-        Self {
-            crop: [0.0, 0.0, 1.0, 1.0],
-            margins: [0; 4],
-            bg_color: Some(WHITE),
-            use_bg_removal: false,
-            overlay: None,
-        }
+        Self { crop: [0.0, 0.0, 1.0, 1.0], margins: [0; 4], bg_color: Some(WHITE), use_bg_removal: false, overlay: None }
     }
 }
 
@@ -56,12 +50,7 @@ impl EditParams {
     /// Ustawia kadr z prostokąta w pikselach źródła.
     pub fn set_crop_px(&mut self, rect: PxRect, src: [u32; 2]) {
         let (w, h) = (src[0].max(1) as f32, src[1].max(1) as f32);
-        self.crop = [
-            rect.x0 as f32 / w,
-            rect.y0 as f32 / h,
-            rect.x1 as f32 / w,
-            rect.y1 as f32 / h,
-        ];
+        self.crop = [rect.x0 as f32 / w, rect.y0 as f32 / h, rect.x1 as f32 / w, rect.y1 as f32 / h];
     }
 
     pub fn crop_is_full(&self, src: [u32; 2]) -> bool {
@@ -73,10 +62,7 @@ impl EditParams {
     pub fn output_size(&self, src: [u32; 2]) -> [u32; 2] {
         let c = self.crop_px(src);
         let m = self.margins;
-        [
-            c.width() + m[LEFT] + m[RIGHT],
-            c.height() + m[TOP] + m[BOTTOM],
-        ]
+        [c.width() + m[LEFT] + m[RIGHT], c.height() + m[TOP] + m[BOTTOM]]
     }
 
     /// „Dopasuj do kwadratu 1:1”: dokłada marginesy na krótszym boku, aż wynik będzie kwadratem.
@@ -117,12 +103,7 @@ impl PxRect {
     }
 
     pub fn union(self, other: PxRect) -> PxRect {
-        PxRect {
-            x0: self.x0.min(other.x0),
-            y0: self.y0.min(other.y0),
-            x1: self.x1.max(other.x1),
-            y1: self.y1.max(other.y1),
-        }
+        PxRect { x0: self.x0.min(other.x0), y0: self.y0.min(other.y0), x1: self.x1.max(other.x1), y1: self.y1.max(other.y1) }
     }
 
     /// Prostokąt rozpięty między dwoma punktami (w px, ułamkowo), przycięty do `bounds`.
@@ -148,13 +129,7 @@ pub fn union_opt(a: Option<PxRect>, b: Option<PxRect>) -> Option<PxRect> {
 /// Odbija okrągły „stempel” pędzla w masce. `restore = false` usuwa (maluje 0),
 /// `restore = true` przywraca (maluje 255). Krawędź jest wygładzona na ~1 px.
 /// Zwraca zmieniony obszar (*dirty rect*).
-pub fn stamp_circle(
-    mask: &mut [u8],
-    size: [u32; 2],
-    center: [f32; 2],
-    radius: f32,
-    restore: bool,
-) -> Option<PxRect> {
+pub fn stamp_circle(mask: &mut [u8], size: [u32; 2], center: [f32; 2], radius: f32, restore: bool) -> Option<PxRect> {
     let [w, h] = size;
     let r = radius.max(0.5);
     let x0 = (center[0] - r - 1.0).floor().clamp(0.0, w as f32) as u32;
@@ -182,14 +157,7 @@ pub fn stamp_circle(
 }
 
 /// Pociągnięcie pędzlem od `from` do `to` (stemple co ¼ promienia, żeby nie było przerw).
-pub fn stamp_segment(
-    mask: &mut [u8],
-    size: [u32; 2],
-    from: [f32; 2],
-    to: [f32; 2],
-    radius: f32,
-    restore: bool,
-) -> Option<PxRect> {
+pub fn stamp_segment(mask: &mut [u8], size: [u32; 2], from: [f32; 2], to: [f32; 2], radius: f32, restore: bool) -> Option<PxRect> {
     let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
     let len = (dx * dx + dy * dy).sqrt();
     let step = (radius * 0.25).max(0.5);
@@ -205,12 +173,7 @@ pub fn stamp_segment(
 
 /// Wypełnia prostokąt maski jedną wartością (wycinanie / przywracanie zaznaczenia).
 pub fn fill_rect(mask: &mut [u8], size: [u32; 2], rect: PxRect, value: u8) -> Option<PxRect> {
-    let r = PxRect {
-        x0: rect.x0.min(size[0]),
-        y0: rect.y0.min(size[1]),
-        x1: rect.x1.min(size[0]),
-        y1: rect.y1.min(size[1]),
-    };
+    let r = PxRect { x0: rect.x0.min(size[0]), y0: rect.y0.min(size[1]), x1: rect.x1.min(size[0]), y1: rect.y1.min(size[1]) };
     if r.is_empty() {
         return None;
     }

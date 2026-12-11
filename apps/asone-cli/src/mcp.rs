@@ -90,9 +90,7 @@ pub struct AsOneMcp {
 }
 
 fn ok_json(v: &Value) -> CallToolResult {
-    CallToolResult::success(vec![ContentBlock::text(
-        serde_json::to_string_pretty(v).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}")),
-    )])
+    CallToolResult::success(vec![ContentBlock::text(serde_json::to_string_pretty(v).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}")))])
 }
 
 fn fail(e: impl std::fmt::Display) -> CallToolResult {
@@ -111,7 +109,13 @@ impl AsOneMcp {
 
     #[tool(
         description = "Podgląd nazw plików dla nazwy bazowej: slug (ASCII, małe litery, myślniki) i numeracja `-1`, `-2`… Nie dotyka plików.",
-        annotations(title = "Podgląd nazw", read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+        annotations(
+            title = "Podgląd nazw",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn names_preview(&self, Parameters(p): Parameters<NamesParams>) -> Result<CallToolResult, McpError> {
         if !(1..=MAX_INPUTS).contains(&p.count) {
@@ -127,7 +131,13 @@ impl AsOneMcp {
 
     #[tool(
         description = "Informacje o obrazach z katalogu odczytu: format, wymiary po orientacji EXIF, przezroczystość, obecność EXIF/ICC, rozmiar pliku.",
-        annotations(title = "Inspekcja obrazów", read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+        annotations(
+            title = "Inspekcja obrazów",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn images_inspect(&self, Parameters(p): Parameters<InspectParams>) -> Result<CallToolResult, McpError> {
         if p.paths.is_empty() || p.paths.len() > MAX_INPUTS {
@@ -155,7 +165,13 @@ impl AsOneMcp {
 
     #[tool(
         description = "Renderuje jedno zdjęcie z ustawieniami (kadr, marginesy, tło, kwadrat) i zwraca podgląd PNG – bez zapisu na dysk.",
-        annotations(title = "Podgląd wyniku", read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+        annotations(
+            title = "Podgląd wyniku",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn render_preview(&self, Parameters(p): Parameters<PreviewParams>) -> Result<CallToolResult, McpError> {
         let max_side = p.max_side.unwrap_or(1024).clamp(16, MAX_PREVIEW_SIDE);
@@ -180,7 +196,13 @@ impl AsOneMcp {
     #[tool(
         description = "Eksport paczki („Zapisz z zakładek”): `inputs` w podanej kolejności → `<slug>-1.jpg`, `<slug>-2.jpg`… w `out_dir` (pod katalogiem zapisu). \
 Progressive JPEG bez metadanych; opcjonalnie kadr, marginesy, tło, kwadrat 1:1 i zmniejszenie Lanczos3. Zastępuje wcześniejsze eksporty o tych samych nazwach, nigdy oryginałów.",
-        annotations(title = "Eksport paczki", read_only_hint = false, destructive_hint = true, idempotent_hint = true, open_world_hint = false)
+        annotations(
+            title = "Eksport paczki",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn batch_export(&self, Parameters(p): Parameters<ExportParams>) -> Result<CallToolResult, McpError> {
         if p.inputs.is_empty() || p.inputs.len() > MAX_INPUTS {
@@ -227,9 +249,7 @@ fn render_png(path: &std::path::Path, opts: &BatchOptions, max_side: u32) -> Res
     let size = fit_within([out.width(), out.height()], max_side);
     let small = resize_rgba(&out, size, asone_core::imageio::lanczos3())?;
     let mut png = Vec::new();
-    small
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?;
+    small.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
     let note = json!({
         "source": { "width": processed.source_size[0], "height": processed.source_size[1] },
         "output": { "width": processed.size[0], "height": processed.size[1], "jpegBytes": processed.jpeg.len(), "quality": processed.quality },
@@ -242,22 +262,13 @@ fn render_png(path: &std::path::Path, opts: &BatchOptions, max_side: u32) -> Res
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for AsOneMcp {
     /// Nieznany argument → JSON-RPC `-32602` z nazwą klucza, przed wykonaniem.
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, McpError> {
+    async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, McpError> {
         if let Some(tool) = self.tool_router.get(&request.name) {
             let properties = tool.input_schema.get("properties").and_then(Value::as_object);
-            if let Some(key) = request
-                .arguments
-                .as_ref()
-                .and_then(|args| args.keys().find(|k| properties.is_none_or(|p| !p.contains_key(*k))))
+            if let Some(key) =
+                request.arguments.as_ref().and_then(|args| args.keys().find(|k| properties.is_none_or(|p| !p.contains_key(*k))))
             {
-                return Err(McpError::invalid_params(
-                    format!("unknown argument `{key}` for {}", request.name),
-                    None,
-                ));
+                return Err(McpError::invalid_params(format!("unknown argument `{key}` for {}", request.name), None));
             }
         }
         self.tool_router.call(ToolCallContext::new(self, request, context)).await
@@ -272,10 +283,7 @@ impl ServerHandler for AsOneMcp {
 
 /// Obsługuje MCP na stdin/stdout aż do rozłączenia klienta.
 pub async fn serve_stdio(ws: Workspace) -> Result<(), String> {
-    let service = AsOneMcp::new(ws)
-        .serve(rmcp::transport::stdio())
-        .await
-        .map_err(|e| format!("MCP: {e}"))?;
+    let service = AsOneMcp::new(ws).serve(rmcp::transport::stdio()).await.map_err(|e| format!("MCP: {e}"))?;
     service.waiting().await.map_err(|e| format!("MCP: {e}"))?;
     Ok(())
 }

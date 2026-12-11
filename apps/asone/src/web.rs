@@ -38,11 +38,7 @@ pub fn url_params() -> UrlParams {
         "sepia" => Some(ThemeKind::Sepia),
         _ => None,
     });
-    UrlParams {
-        webgl: p.has("webgl") || backend == "webgl2" || backend == "webgl",
-        webgpu_only: backend == "webgpu",
-        theme,
-    }
+    UrlParams { webgl: p.has("webgl") || backend == "webgl2" || backend == "webgl", webgpu_only: backend == "webgpu", theme }
 }
 
 fn dispatch(name: &str, detail: &str) {
@@ -74,20 +70,12 @@ pub fn start() {
     };
     wasm_bindgen_futures::spawn_local(async move {
         let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
-        let Some(canvas) = document
-            .get_element_by_id("asone_canvas")
-            .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
-        else {
+        let Some(canvas) = document.get_element_by_id("asone_canvas").and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok()) else {
             web_sys::console::error_1(&"AsOne: brak <canvas id=\"asone_canvas\">".into());
             return;
         };
-        let options = eframe::WebOptions {
-            wgpu_options: crate::renderer::wgpu_configuration_with(Some(backends)),
-            ..Default::default()
-        };
-        let started = eframe::WebRunner::new()
-            .start(canvas, options, Box::new(|cc| Ok(Box::new(crate::app::AsOneApp::new(cc)))))
-            .await;
+        let options = eframe::WebOptions { wgpu_options: crate::renderer::wgpu_configuration_with(Some(backends)), ..Default::default() };
+        let started = eframe::WebRunner::new().start(canvas, options, Box::new(|cc| Ok(Box::new(crate::app::AsOneApp::new(cc))))).await;
         match started {
             Ok(()) => dispatch("asone-ready", if params.webgl { "webgl2" } else { "webgpu" }),
             Err(e) => {

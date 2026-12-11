@@ -96,21 +96,13 @@ pub extern "system" fn Java_io_github_lucasterg_asone_AsOneActivity_nativeOnPick
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_lucasterg_asone_AsOneActivity_nativeOnClipboardText(
-    mut env: JNIEnv,
-    _this: JObject,
-    text: JString,
-) {
+pub extern "system" fn Java_io_github_lucasterg_asone_AsOneActivity_nativeOnClipboardText(mut env: JNIEnv, _this: JObject, text: JString) {
     let text: String = env.get_string(&text).map(Into::into).unwrap_or_default();
     push(Event::Clipboard(text));
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_lucasterg_asone_AsOneActivity_nativeOnTextEntered(
-    mut env: JNIEnv,
-    _this: JObject,
-    text: JString,
-) {
+pub extern "system" fn Java_io_github_lucasterg_asone_AsOneActivity_nativeOnTextEntered(mut env: JNIEnv, _this: JObject, text: JString) {
     let text: String = env.get_string(&text).map(Into::into).unwrap_or_default();
     push(Event::Text(text));
 }
@@ -176,9 +168,8 @@ pub fn save_image(name: &str, bytes: &[u8]) -> Result<String, String> {
     with_activity(|env, a| {
         let n = env.new_string(name)?;
         let b = env.byte_array_from_slice(bytes)?;
-        let r = env
-            .call_method(a, "saveImage", "(Ljava/lang/String;[B)Ljava/lang/String;", &[JValue::Object(&n), JValue::Object(&b)])?
-            .l()?;
+        let r =
+            env.call_method(a, "saveImage", "(Ljava/lang/String;[B)Ljava/lang/String;", &[JValue::Object(&n), JValue::Object(&b)])?.l()?;
         if r.is_null() {
             Ok(None)
         } else {

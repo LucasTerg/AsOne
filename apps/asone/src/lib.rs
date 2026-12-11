@@ -15,8 +15,6 @@ pub mod canvas;
 pub mod document;
 pub mod export;
 pub mod fal;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod replicate;
 pub mod history;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub mod instance;
@@ -31,6 +29,8 @@ pub mod onnx_graph;
 pub mod platform;
 pub mod prefs;
 pub mod renderer;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod replicate;
 pub mod settings;
 pub mod tabs;
 pub mod theme;
@@ -38,11 +38,11 @@ pub mod titlebar;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod update;
 pub mod waifu2x;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
 /// Linux: akceleracja GPU modeli ONNX przez wtyczkę WebGPU ONNX Runtime.
 #[cfg(all(feature = "ai", target_os = "linux"))]
 pub mod webgpu_ep;
-#[cfg(target_arch = "wasm32")]
-pub mod web;
 
 pub const APP_TITLE: &str = "AsOne – zdjęcia produktowe do internetu";
 /// Identyfikator aplikacji (desktop, Flatpak, AppStream).
@@ -133,11 +133,7 @@ where
 /// Uruchamia aplikację natywną; `launch` przekazuje pliki do otwarcia i opcjonalną nazwę produktu.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_native(options: eframe::NativeOptions, launch: LaunchArgs) -> eframe::Result {
-    eframe::run_native(
-        "asone",
-        options,
-        Box::new(|cc| Ok(Box::new(app::AsOneApp::new(cc).with_launch(launch)))),
-    )
+    eframe::run_native("asone", options, Box::new(|cc| Ok(Box::new(app::AsOneApp::new(cc).with_launch(launch)))))
 }
 
 /// Aktywność Androida (do odczytu marginesów pasków systemowych przez JNI).
@@ -197,10 +193,7 @@ mod tests {
         // Po `--` nawet `--name` lub `-1.jpg` są traktowane jako nazwy plików.
         assert_eq!(
             parse_launch_args(["--", "--name", "-n", "-1.jpg"]),
-            LaunchArgs {
-                paths: vec![PathBuf::from("--name"), PathBuf::from("-n"), PathBuf::from("-1.jpg")],
-                name: None,
-            }
+            LaunchArgs { paths: vec![PathBuf::from("--name"), PathBuf::from("-n"), PathBuf::from("-1.jpg")], name: None }
         );
     }
 }

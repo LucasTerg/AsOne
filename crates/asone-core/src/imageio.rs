@@ -30,11 +30,27 @@ pub fn decode_avif(bytes: &[u8]) -> Result<RgbaImage, String> {
         Image::Rgb8(i) => (i.width(), i.height(), i.pixels().flat_map(|p| [p.r, p.g, p.b, 255]).collect()),
         Image::Rgba8(i) => (i.width(), i.height(), i.pixels().flat_map(|p| [p.r, p.g, p.b, p.a]).collect()),
         Image::Rgb16(i) => (i.width(), i.height(), i.pixels().flat_map(|p| [f16(p.r), f16(p.g), f16(p.b), 255]).collect()),
-        Image::Rgba16(i) => {
-            (i.width(), i.height(), i.pixels().flat_map(|p| [f16(p.r), f16(p.g), f16(p.b), f16(p.a)]).collect())
-        }
-        Image::Gray8(i) => (i.width(), i.height(), i.pixels().flat_map(|p| { let v = p.value(); [v, v, v, 255] }).collect()),
-        Image::Gray16(i) => (i.width(), i.height(), i.pixels().flat_map(|p| { let v = f16(p.value()); [v, v, v, 255] }).collect()),
+        Image::Rgba16(i) => (i.width(), i.height(), i.pixels().flat_map(|p| [f16(p.r), f16(p.g), f16(p.b), f16(p.a)]).collect()),
+        Image::Gray8(i) => (
+            i.width(),
+            i.height(),
+            i.pixels()
+                .flat_map(|p| {
+                    let v = p.value();
+                    [v, v, v, 255]
+                })
+                .collect(),
+        ),
+        Image::Gray16(i) => (
+            i.width(),
+            i.height(),
+            i.pixels()
+                .flat_map(|p| {
+                    let v = f16(p.value());
+                    [v, v, v, 255]
+                })
+                .collect(),
+        ),
     };
     RgbaImage::from_raw(w as u32, h as u32, px).ok_or_else(|| err(&"zły rozmiar obrazu"))
 }
@@ -54,9 +70,7 @@ fn read_head(path: &Path) -> Vec<u8> {
 }
 
 pub fn is_supported(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| SUPPORTED_EXTENSIONS.iter().any(|s| s.eq_ignore_ascii_case(e)))
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| SUPPORTED_EXTENSIONS.iter().any(|s| s.eq_ignore_ascii_case(e)))
 }
 
 /// Rozwija ścieżki: pliki obrazów bez zmian, katalogi – obrazy w nich (bez rekursji, posortowane).
@@ -93,7 +107,10 @@ fn decode_reader<R: std::io::BufRead + std::io::Seek>(reader: ImageReader<R>) ->
 }
 
 /// `max_alloc` – limit pamięci dekodera w bajtach (bufor dekodera i wynik RGBA).
-fn decode_reader_with<R: std::io::BufRead + std::io::Seek>(mut reader: ImageReader<R>, max_alloc: Option<u64>) -> Result<RgbaImage, String> {
+fn decode_reader_with<R: std::io::BufRead + std::io::Seek>(
+    mut reader: ImageReader<R>,
+    max_alloc: Option<u64>,
+) -> Result<RgbaImage, String> {
     match max_alloc {
         Some(bytes) => {
             let mut limits = image::Limits::default();
@@ -112,9 +129,7 @@ fn decode_reader_with<R: std::io::BufRead + std::io::Seek>(mut reader: ImageRead
             return Err(format!("Obraz za duży: {w} × {h} px"));
         }
     }
-    let orientation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).map_err(|e| format!("Błąd dekodowania: {e}"))?;
     img.apply_orientation(orientation);
     Ok(img.into_rgba8())
@@ -138,9 +153,7 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<RgbaImage, String> {
     if is_avif(bytes) {
         return decode_avif(bytes);
     }
-    let reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| format!("Nie można odczytać danych: {e}"))?;
+    let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| format!("Nie można odczytać danych: {e}"))?;
     decode_reader(reader)
 }
 
@@ -150,9 +163,7 @@ pub fn decode_bytes_limited(bytes: &[u8], max_alloc: u64) -> Result<RgbaImage, S
     if is_avif(bytes) {
         return decode_avif(bytes);
     }
-    let reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| format!("Nie można odczytać danych: {e}"))?;
+    let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| format!("Nie można odczytać danych: {e}"))?;
     decode_reader_with(reader, Some(max_alloc))
 }
 
@@ -178,7 +189,15 @@ pub fn probe_path(path: &Path) -> Result<ImageInfo, String> {
         let img = decode_avif(&data)?;
         let has_alpha = alpha_mask(&img).is_some();
         let has_exif = crate::metadata::has_exif(&data);
-        return Ok(ImageInfo { format: "avif".into(), width: img.width(), height: img.height(), has_alpha, has_exif, has_icc: false, bytes });
+        return Ok(ImageInfo {
+            format: "avif".into(),
+            width: img.width(),
+            height: img.height(),
+            has_alpha,
+            has_exif,
+            has_icc: false,
+            bytes,
+        });
     }
     let reader = ImageReader::open(path)
         .map_err(|e| format!("Nie można otworzyć pliku: {e}"))?
@@ -188,9 +207,7 @@ pub fn probe_path(path: &Path) -> Result<ImageInfo, String> {
     let mut decoder = reader.into_decoder().map_err(|e| format!("Nieobsługiwany format: {e}"))?;
     let has_exif = decoder.exif_metadata().ok().flatten().is_some_and(|e| !e.is_empty());
     let has_icc = decoder.icc_profile().ok().flatten().is_some_and(|e| !e.is_empty());
-    let orientation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).map_err(|e| format!("Błąd dekodowania: {e}"))?;
     img.apply_orientation(orientation);
     let has_alpha = img.color().has_alpha() && alpha_mask(&img.to_rgba8()).is_some();
@@ -209,19 +226,10 @@ pub fn fit_within(size: [u32; 2], max: u32) -> [u32; 2] {
         return size;
     }
     let s = max as f64 / long as f64;
-    [
-        ((size[0] as f64 * s).round() as u32).max(1),
-        ((size[1] as f64 * s).round() as u32).max(1),
-    ]
+    [((size[0] as f64 * s).round() as u32).max(1), ((size[1] as f64 * s).round() as u32).max(1)]
 }
 
-fn resize_raw(
-    src: &[u8],
-    size: [u32; 2],
-    new_size: [u32; 2],
-    pixel: fr::PixelType,
-    alg: fr::ResizeAlg,
-) -> Result<Vec<u8>, String> {
+fn resize_raw(src: &[u8], size: [u32; 2], new_size: [u32; 2], pixel: fr::PixelType, alg: fr::ResizeAlg) -> Result<Vec<u8>, String> {
     resize_raw_alpha(src, size, new_size, pixel, alg, false)
 }
 
@@ -288,13 +296,12 @@ mod tests {
     #[test]
     fn maly_plik_nie_rezerwuje_gigabajtow() {
         let bmp: [u8; 32] = [
-            0x42, 0x4d, 0xd0, 0x00, 0x00, 0xbf, 0x20, 0x20, 0x00, 0x01, 0x49, 0x49, 0x0a, 0x00, 0x0c, 0x00,
-            0x00, 0x00, 0x00, 0xc1, 0x50, 0x4e, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+            0x42, 0x4d, 0xd0, 0x00, 0x00, 0xbf, 0x20, 0x20, 0x00, 0x01, 0x49, 0x49, 0x0a, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x00, 0xc1, 0x50,
+            0x4e, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
         ];
         let err = decode_bytes_limited(&bmp, 64 << 20).unwrap_err();
         assert!(err.contains("za duży"), "{err}");
     }
-
 
     #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
     #[test]

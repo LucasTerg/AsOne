@@ -70,9 +70,7 @@ pub fn edit_image(image: &RgbaImage, prompt: &str, model: &str, key: &str) -> Re
         _ => return Err(t!("Replicate: odpowiedź bez obrazu").into()),
     };
     let bytes = download(&output, key)?;
-    image::load_from_memory(&bytes)
-        .map(|img| img.to_rgba8())
-        .map_err(|e| t!("Replicate: nieczytelny wynik ({e})", e = e))
+    image::load_from_memory(&bytes).map(|img| img.to_rgba8()).map_err(|e| t!("Replicate: nieczytelny wynik ({e})", e = e))
 }
 
 /// POST (z `body`) albo GET zadania; zwraca JSON odpowiedzi albo czytelny błąd.
@@ -118,11 +116,7 @@ fn download(url: &str, key: &str) -> Result<Vec<u8>, String> {
         .header("Authorization", &format!("Bearer {key}"))
         .call()
         .map_err(|e| t!("Replicate: pobieranie wyniku ({e})", e = e))?;
-    resp.body_mut()
-        .with_config()
-        .limit(MAX_RESPONSE)
-        .read_to_vec()
-        .map_err(|e| t!("Replicate: pobieranie wyniku ({e})", e = e))
+    resp.body_mut().with_config().limit(MAX_RESPONSE).read_to_vec().map_err(|e| t!("Replicate: pobieranie wyniku ({e})", e = e))
 }
 
 /// Zdjęcie jako `data:image/jpeg;base64,…` mieszczące się w [`MAX_DATA_URI`]
@@ -215,8 +209,8 @@ mod tests {
         let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/sample/produkt-1.jpg");
         let img = asone_core::imageio::decode_path(&sample).unwrap();
         let t = Instant::now();
-        let out = edit_image(&img, "Make the mug blue. Keep everything else the same.", "black-forest-labs/flux-kontext-pro", &key)
-            .unwrap();
+        let out =
+            edit_image(&img, "Make the mug blue. Keep everything else the same.", "black-forest-labs/flux-kontext-pro", &key).unwrap();
         eprintln!("Replicate: {:?}, wynik {:?}", t.elapsed(), out.dimensions());
         if let Ok(path) = std::env::var("ASONE_AI_OUT") {
             out.save(path).unwrap();

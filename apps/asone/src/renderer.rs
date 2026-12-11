@@ -38,17 +38,11 @@ pub fn wgpu_configuration_with(backends: Option<wgpu::Backends>) -> egui_wgpu::W
         };
         wgpu::DeviceDescriptor {
             label: Some("AsOne wgpu device"),
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d.min(16384),
-                ..base
-            },
+            required_limits: wgpu::Limits { max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d.min(16384), ..base },
             ..Default::default()
         }
     });
-    egui_wgpu::WgpuConfiguration {
-        wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
-        ..Default::default()
-    }
+    egui_wgpu::WgpuConfiguration { wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup), ..Default::default() }
 }
 
 /// Parametry shadera (układ zgodny ze `struct Params` w `shader.wgsl`).
@@ -87,26 +81,26 @@ impl Layout {
             out_size: [out[0] as f32, out[1] as f32],
             crop_origin: [c.x0 as f32, c.y0 as f32],
             crop_size: [c.width() as f32, c.height() as f32],
-            margin_lt: [
-                m[crate::document::LEFT] as f32,
-                m[crate::document::TOP] as f32,
-            ],
+            margin_lt: [m[crate::document::LEFT] as f32, m[crate::document::TOP] as f32],
         }
     }
 
     /// Gdzie w układzie pikseli źródła leży lewy górny róg rysowanego obrazu.
     pub fn origin_in_src(&self) -> [f32; 2] {
-        [
-            self.crop_origin[0] - self.margin_lt[0],
-            self.crop_origin[1] - self.margin_lt[1],
-        ]
+        [self.crop_origin[0] - self.margin_lt[0], self.crop_origin[1] - self.margin_lt[1]]
     }
 }
 
 pub enum RenderMode {
-    Preview { checker_px: f32, target_srgb: bool, inspection: bool },
+    Preview {
+        checker_px: f32,
+        target_srgb: bool,
+        inspection: bool,
+    },
     /// `alpha`: plik z przezroczystością (PNG, WebP) – bez wybranego tła shader zwraca kanał alfa.
-    Export { alpha: bool },
+    Export {
+        alpha: bool,
+    },
 }
 
 /// Składa parametry shadera. `origin_px` – pozycja (0,0) obrazu w px bufora,
@@ -120,36 +114,20 @@ pub fn build_uniforms(
     zoom_px: f32,
     mode: RenderMode,
 ) -> Uniforms {
-    let lod = if zoom_px >= 1.0 {
-        0.0
-    } else {
-        (1.0 / zoom_px).log2().clamp(0.0, mip_count.saturating_sub(1) as f32)
-    };
+    let lod = if zoom_px >= 1.0 { 0.0 } else { (1.0 / zoom_px).log2().clamp(0.0, mip_count.saturating_sub(1) as f32) };
     let (preview, checker_px, srgb, bg, has_bg, inspection) = match mode {
-        RenderMode::Preview { checker_px, target_srgb, inspection } => (
-            true,
-            checker_px,
-            target_srgb,
-            edits.bg_color.unwrap_or(WHITE),
-            edits.bg_color.is_some(),
-            inspection,
-        ),
-        // JPEG nie ma kanału alfa: bez wybranego tła spłaszczamy na biało.
-        RenderMode::Export { alpha } => {
-            (false, 8.0, false, edits.bg_color.unwrap_or(WHITE), !(alpha && edits.bg_color.is_none()), false)
+        RenderMode::Preview { checker_px, target_srgb, inspection } => {
+            (true, checker_px, target_srgb, edits.bg_color.unwrap_or(WHITE), edits.bg_color.is_some(), inspection)
         }
+        // JPEG nie ma kanału alfa: bez wybranego tła spłaszczamy na biało.
+        RenderMode::Export { alpha } => (false, 8.0, false, edits.bg_color.unwrap_or(WHITE), !(alpha && edits.bg_color.is_none()), false),
     };
     let nearest = preview && zoom_px >= 2.0;
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
     Uniforms {
         view: [origin_px[0], origin_px[1], zoom_px, lod],
         sizes: [layout.out_size[0], layout.out_size[1], src[0] as f32, src[1] as f32],
-        crop: [
-            layout.crop_origin[0],
-            layout.crop_origin[1],
-            layout.crop_size[0],
-            layout.crop_size[1],
-        ],
+        crop: [layout.crop_origin[0], layout.crop_origin[1], layout.crop_size[0], layout.crop_size[1]],
         margin: [layout.margin_lt[0], layout.margin_lt[1], checker_px, flag(nearest)],
         bg,
         canvas: theme::p().canvas_rgba(),
@@ -177,7 +155,6 @@ impl GpuShared {
 
     /// Bez egui (testy, przyszły tryb wsadowy na GPU). `target_format` – format podglądu.
     pub fn from_parts(device: wgpu::Device, queue: wgpu::Queue, target_format: wgpu::TextureFormat) -> Arc<Self> {
-
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("asone shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER_SRC.into()),
@@ -240,11 +217,7 @@ impl GpuShared {
                     module: &module,
                     entry_point: Some("fs_main"),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -289,12 +262,7 @@ impl GpuShared {
         })
     }
 
-    fn bind_group(
-        &self,
-        uniforms: &wgpu::Buffer,
-        source_view: &wgpu::TextureView,
-        mask_view: &wgpu::TextureView,
-    ) -> wgpu::BindGroup {
+    fn bind_group(&self, uniforms: &wgpu::Buffer, source_view: &wgpu::TextureView, mask_view: &wgpu::TextureView) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("asone bind group"),
             layout: &self.bind_group_layout,
@@ -356,11 +324,7 @@ impl DocGpu {
                     aspect: wgpu::TextureAspect::All,
                 },
                 &level.data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * level.size[0]),
-                    rows_per_image: Some(level.size[1]),
-                },
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * level.size[0]), rows_per_image: Some(level.size[1]) },
                 extent(level.size),
             );
         }
@@ -375,39 +339,18 @@ impl DocGpu {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        upload_mask_region(
-            &shared.queue,
-            &mask_texture,
-            mask,
-            size,
-            PxRect { x0: 0, y0: 0, x1: size[0], y1: size[1] },
-        );
+        upload_mask_region(&shared.queue, &mask_texture, mask, size, PxRect { x0: 0, y0: 0, x1: size[0], y1: size[1] });
 
         let source_view = source_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mask_view = mask_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let uniform_buffer = shared.uniform_buffer("preview uniforms");
         let bind_group = shared.bind_group(&uniform_buffer, &source_view, &mask_view);
-        Self {
-            source_texture,
-            mask_texture,
-            source_view,
-            mask_view,
-            uniform_buffer,
-            bind_group,
-            size,
-            mip_count: levels.len() as u32,
-        }
+        Self { source_texture, mask_texture, source_view, mask_view, uniform_buffer, bind_group, size, mip_count: levels.len() as u32 }
     }
 }
 
 /// Wysyła na GPU tylko zmieniony prostokąt maski (*dirty rect*).
-pub fn upload_mask_region(
-    queue: &wgpu::Queue,
-    texture: &wgpu::Texture,
-    mask: &[u8],
-    size: [u32; 2],
-    r: PxRect,
-) {
+pub fn upload_mask_region(queue: &wgpu::Queue, texture: &wgpu::Texture, mask: &[u8], size: [u32; 2], r: PxRect) {
     if r.is_empty() {
         return;
     }
@@ -471,21 +414,13 @@ pub struct OffscreenSource {
 
 /// Renderuje obraz wynikowy (kadr + marginesy + maska + tło) w dokładnym rozmiarze
 /// i zwraca czyste piksele RGB (bez żadnych metadanych). Duże obrazy są renderowane kafelkami.
-pub fn render_offscreen(
-    shared: &GpuShared,
-    src: &OffscreenSource,
-    edits: &EditParams,
-) -> Result<([u32; 2], Vec<u8>), String> {
+pub fn render_offscreen(shared: &GpuShared, src: &OffscreenSource, edits: &EditParams) -> Result<([u32; 2], Vec<u8>), String> {
     render_offscreen_tiled(shared, src, edits, EXPORT_TILE.min(shared.max_texture_dim))
 }
 
 /// Jak [`render_offscreen`], ale RGBA8: bez wybranego tła marginesy i usunięte tło są przezroczyste
 /// (eksport PNG / WebP); z tłem – obraz nieprzezroczysty.
-pub fn render_offscreen_rgba(
-    shared: &GpuShared,
-    src: &OffscreenSource,
-    edits: &EditParams,
-) -> Result<([u32; 2], Vec<u8>), String> {
+pub fn render_offscreen_rgba(shared: &GpuShared, src: &OffscreenSource, edits: &EditParams) -> Result<([u32; 2], Vec<u8>), String> {
     render_tiles(shared, src, edits, EXPORT_TILE.min(shared.max_texture_dim), true)
 }
 
@@ -541,20 +476,11 @@ fn render_tiles(
     for ty in (0..h).step_by(tile as usize) {
         for tx in (0..w).step_by(tile as usize) {
             let (cw, ch) = ((w - tx).min(tile), (h - ty).min(tile));
-            let uniforms = build_uniforms(
-                edits,
-                &layout,
-                src.size,
-                src.mip_count,
-                [-(tx as f32), -(ty as f32)],
-                1.0,
-                RenderMode::Export { alpha },
-            );
+            let uniforms =
+                build_uniforms(edits, &layout, src.size, src.mip_count, [-(tx as f32), -(ty as f32)], 1.0, RenderMode::Export { alpha });
             queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("export encoder"),
-            });
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("export encoder") });
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("export pass"),
@@ -562,10 +488,7 @@ fn render_tiles(
                         view: &target_view,
                         depth_slice: None,
                         resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                            store: wgpu::StoreOp::Store,
-                        },
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::WHITE), store: wgpu::StoreOp::Store },
                     })],
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
@@ -586,11 +509,7 @@ fn render_tiles(
                 },
                 wgpu::TexelCopyBufferInfo {
                     buffer: &readback,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(row),
-                        rows_per_image: Some(ch),
-                    },
+                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(ch) },
                 },
                 wgpu::Extent3d { width: cw, height: ch, depth_or_array_layers: 1 },
             );
@@ -601,13 +520,8 @@ fn render_tiles(
             slice.map_async(wgpu::MapMode::Read, move |r| {
                 let _ = done_tx.send(r);
             });
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| format!("GPU: {e}"))?;
-            done_rx
-                .recv()
-                .map_err(|_| t!("GPU: przerwano odczyt").to_string())?
-                .map_err(|e| format!("GPU: odczyt bufora: {e}"))?;
+            device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU: {e}"))?;
+            done_rx.recv().map_err(|_| t!("GPU: przerwano odczyt").to_string())?.map_err(|e| format!("GPU: odczyt bufora: {e}"))?;
             {
                 let data = slice.get_mapped_range().map_err(|e| format!("GPU: mapowanie bufora: {e}"))?;
                 for y in 0..ch as usize {
@@ -639,12 +553,8 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{e:?}"));
-        let params = module
-            .types
-            .iter()
-            .find(|(_, t)| t.name.as_deref() == Some("Params"))
-            .map(|(_, t)| t.inner.clone())
-            .expect("struct Params");
+        let params =
+            module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Params")).map(|(_, t)| t.inner.clone()).expect("struct Params");
         match params {
             naga::TypeInner::Struct { span, .. } => assert_eq!(span as usize, size_of::<Uniforms>()),
             other => panic!("Params to nie struktura: {other:?}"),
@@ -667,21 +577,11 @@ mod tests {
                 version: naga::back::glsl::Version::Embedded { version: 300, is_webgl: true },
                 ..Default::default()
             };
-            let pipeline = naga::back::glsl::PipelineOptions {
-                shader_stage: stage,
-                entry_point: entry.into(),
-                multiview: None,
-            };
+            let pipeline = naga::back::glsl::PipelineOptions { shader_stage: stage, entry_point: entry.into(), multiview: None };
             let mut out = String::new();
-            let mut writer = naga::back::glsl::Writer::new(
-                &mut out,
-                &module,
-                &info,
-                &options,
-                &pipeline,
-                naga::proc::BoundsCheckPolicies::default(),
-            )
-            .unwrap_or_else(|e| panic!("{entry}: {e:?}"));
+            let mut writer =
+                naga::back::glsl::Writer::new(&mut out, &module, &info, &options, &pipeline, naga::proc::BoundsCheckPolicies::default())
+                    .unwrap_or_else(|e| panic!("{entry}: {e:?}"));
             writer.write().unwrap_or_else(|e| panic!("{entry}: {e:?}"));
             assert!(out.contains("#version 300 es"));
         }

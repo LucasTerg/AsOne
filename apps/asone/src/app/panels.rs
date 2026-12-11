@@ -51,18 +51,13 @@ use crate::theme;
 impl AsOneApp {
     pub(super) fn top_bar(&mut self, ui: &mut Ui, open: &[DocId]) {
         let pal = theme::p();
-        let frame = egui::Frame::new()
-            .fill(pal.chrome)
-            .inner_margin(egui::Margin::symmetric(10, 6))
-            .stroke(egui::Stroke::new(1.0, pal.separator));
+        let frame =
+            egui::Frame::new().fill(pal.chrome).inner_margin(egui::Margin::symmetric(10, 6)).stroke(egui::Stroke::new(1.0, pal.separator));
         egui::Panel::top("top_bar").frame(frame).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(t!("Wklej nazwę:"));
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut self.base_name)
-                        .hint_text(t!("np.: Nazwa-MARKA-Model"))
-                        .desired_width(210.0),
-                );
+                let field =
+                    ui.add(egui::TextEdit::singleline(&mut self.base_name).hint_text(t!("np.: Nazwa-MARKA-Model")).desired_width(210.0));
                 if field.changed() {
                     self.bump_name_epoch();
                 }
@@ -112,8 +107,7 @@ impl AsOneApp {
                         ui.close();
                     }
                 });
-                if platform::CAN_PASTE
-                    && ui.button(t!("Wklej")).on_hover_text(t!("Wkleja nazwę ze schowka (zastępuje obecną)")).clicked()
+                if platform::CAN_PASTE && ui.button(t!("Wklej")).on_hover_text(t!("Wkleja nazwę ze schowka (zastępuje obecną)")).clicked()
                 {
                     self.pickers.paste_text();
                 }
@@ -157,7 +151,9 @@ impl AsOneApp {
                             }
                         })
                         .response
-                        .on_hover_text(t!("Format zapisywanych plików. PNG i WebP zachowują przezroczystość (usunięte tło bez „Białe tło”)."));
+                        .on_hover_text(t!(
+                            "Format zapisywanych plików. PNG i WebP zachowują przezroczystość (usunięte tło bez „Białe tło”)."
+                        ));
                 }
                 let jpeg = !self.settings.export_format.to_core().has_alpha();
                 ui.add_enabled(jpeg, egui::Label::new(t!("Jakość")));
@@ -180,18 +176,17 @@ impl AsOneApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(job) = &self.export {
                         let done = job.entries.len();
-                        ui.add(
-                            egui::ProgressBar::new(done as f32 / job.total.max(1) as f32)
-                                .desired_width(170.0)
-                                .text(t!("Zapisywanie {done}/{total}", done = done, total = job.total)),
-                        );
+                        ui.add(egui::ProgressBar::new(done as f32 / job.total.max(1) as f32).desired_width(170.0).text(t!(
+                            "Zapisywanie {done}/{total}",
+                            done = done,
+                            total = job.total
+                        )));
                     } else {
                         let blocker = self.export_blocker(open);
-                        let button = egui::Button::new(
-                            RichText::new(t!("Zapisz z zakładek ({n})", n = open.len())).strong().color(pal.on_accent),
-                        )
-                        .fill(pal.accent)
-                        .min_size(vec2(170.0, 26.0));
+                        let button =
+                            egui::Button::new(RichText::new(t!("Zapisz z zakładek ({n})", n = open.len())).strong().color(pal.on_accent))
+                                .fill(pal.accent)
+                                .min_size(vec2(170.0, 26.0));
                         let response = ui.add_enabled(blocker.is_none(), button);
                         let limits = self.settings.limits();
                         let limit_info = match (limits.max_width, limits.max_bytes) {
@@ -220,7 +215,8 @@ impl AsOneApp {
                         }
                         if platform::FILE_OPS {
                             let blocker = self.rename_blocker(open);
-                            let response = ui.add_enabled(blocker.is_none(), egui::Button::new(t!("Zmień tylko nazwę")).min_size(vec2(0.0, 26.0)));
+                            let response =
+                                ui.add_enabled(blocker.is_none(), egui::Button::new(t!("Zmień tylko nazwę")).min_size(vec2(0.0, 26.0)));
                             let response = match blocker {
                                 Some(reason) => response.on_disabled_hover_text(reason),
                                 None => response.on_hover_text(t!(
@@ -295,9 +291,8 @@ impl AsOneApp {
                         Tool::RectCut => egui::include_image!("../../assets/icons/marquee.svg"),
                     };
                     let selected = self.tool == tool;
-                    let image = egui::Image::new(icon)
-                        .fit_to_exact_size(vec2(20.0, 20.0))
-                        .tint(if selected { pal.on_accent } else { pal.icon });
+                    let image =
+                        egui::Image::new(icon).fit_to_exact_size(vec2(20.0, 20.0)).tint(if selected { pal.on_accent } else { pal.icon });
                     let button = egui::Button::image(image)
                         .selected(selected)
                         .min_size(vec2(34.0, 34.0))
@@ -342,11 +337,8 @@ impl AsOneApp {
             .default_width(520.0)
             .show(ctx, |ui| {
                 let saved = report.entries.iter().filter(|e| matches!(e, ReportEntry::Saved { .. })).count();
-                let total_bytes: u64 = report
-                    .entries
-                    .iter()
-                    .map(|e| if let ReportEntry::Saved { bytes, .. } = e { *bytes } else { 0 })
-                    .sum();
+                let total_bytes: u64 =
+                    report.entries.iter().map(|e| if let ReportEntry::Saved { bytes, .. } = e { *bytes } else { 0 }).sum();
                 ui.label(t!(
                     "Zapisano {saved} z {total} plików · {kb} KB · {s} s",
                     saved = saved,
@@ -372,7 +364,13 @@ impl AsOneApp {
                                     });
                                     let kb = format!("{:.0}", *bytes as f64 / 1024.0);
                                     let info = if format.has_alpha() {
-                                        t!("{w}×{h} · {kb} KB · {format} bezstratnie", w = size[0], h = size[1], kb = kb, format = format.label())
+                                        t!(
+                                            "{w}×{h} · {kb} KB · {format} bezstratnie",
+                                            w = size[0],
+                                            h = size[1],
+                                            kb = kb,
+                                            format = format.label()
+                                        )
                                     } else {
                                         t!("{w}×{h} · {kb} KB · jakość {quality}", w = size[0], h = size[1], kb = kb, quality = quality)
                                     };
@@ -503,8 +501,8 @@ impl AsOneApp {
                         if ui.button(t!("Przenieś do kosza")).clicked() {
                             choice = Some(true);
                         }
-                        let danger = egui::Button::new(RichText::new(t!("Usuń trwale (nieodwracalne)")).color(Color32::WHITE))
-                            .fill(pal.danger);
+                        let danger =
+                            egui::Button::new(RichText::new(t!("Usuń trwale (nieodwracalne)")).color(Color32::WHITE)).fill(pal.danger);
                         if ui.add(danger).clicked() {
                             choice = Some(false);
                         }
@@ -533,13 +531,18 @@ impl AsOneApp {
                 .default_width(560.0)
                 .default_pos(ctx.content_rect().center() - vec2(280.0, 180.0))
                 .show(ctx, |ui| {
-                    ui.label(t!("Pliki na dysku dostaną nowe nazwy ({changes} z {total}). Zawartość i folder się nie zmieniają.", changes = changes, total = plans.len()));
+                    ui.label(t!(
+                        "Pliki na dysku dostaną nowe nazwy ({changes} z {total}). Zawartość i folder się nie zmieniają.",
+                        changes = changes,
+                        total = plans.len()
+                    ));
                     ui.colored_label(pal.text_dim, t!("Istniejące pliki o tych nazwach nie zostaną nadpisane."));
                     ui.add_space(4.0);
                     egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                         egui::Grid::new("rename_preview").num_columns(3).striped(true).spacing(vec2(10.0, 4.0)).show(ui, |ui| {
                             for (_, p) in &plans {
-                                let name = |path: &std::path::Path| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                let name =
+                                    |path: &std::path::Path| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                                 ui.monospace(name(&p.from));
                                 ui.label("»");
                                 if p.is_noop() {
@@ -553,7 +556,8 @@ impl AsOneApp {
                     });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        let ok = egui::Button::new(RichText::new(t!("Zmień nazwy ({changes})", changes = changes)).color(pal.on_accent)).fill(pal.accent);
+                        let ok = egui::Button::new(RichText::new(t!("Zmień nazwy ({changes})", changes = changes)).color(pal.on_accent))
+                            .fill(pal.accent);
                         if ui.add_enabled(changes > 0, ok).clicked() {
                             confirm = true;
                         }
