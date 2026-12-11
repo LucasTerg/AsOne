@@ -50,13 +50,23 @@ impl TextTarget {
 pub enum ImageSource {
     /// Plik na dysku (desktop, Android).
     Path(PathBuf),
-    /// Bajty pliku (przeglądarka: Drag & Drop / wybór pliku).
-    Bytes { name: String, bytes: Arc<[u8]> },
+    /// Bajty pliku (przeglądarka: Drag & Drop / wybór pliku; Android: wybór zdjęć i „Udostępnij”).
+    /// `hash` – skrót zawartości do wykrywania duplikatów; tworzyć przez [`ImageSource::from_bytes`].
+    Bytes { name: String, bytes: Arc<[u8]>, hash: u64 },
     /// Gotowe piksele (np. zdjęcie po „Spłaszcz”) – zamiast ponownego dekodowania pliku.
     Pixels { name: String, image: Arc<RgbaImage> },
 }
 
 impl ImageSource {
+    /// Zdjęcie z bajtów. Skrót zawartości liczony raz tutaj, a nie przy każdym porównaniu kluczy.
+    pub fn from_bytes(name: String, bytes: impl Into<Arc<[u8]>>) -> Self {
+        use std::hash::{Hash, Hasher};
+        let bytes: Arc<[u8]> = bytes.into();
+        let mut hasher = std::hash::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        ImageSource::Bytes { name, bytes, hash: hasher.finish() }
+    }
+
     pub fn name(&self) -> String {
         match self {
             ImageSource::Path(p) => {
@@ -85,7 +95,9 @@ impl ImageSource {
     pub fn key(&self) -> String {
         match self {
             ImageSource::Path(p) => p.canonicalize().unwrap_or_else(|_| p.clone()).to_string_lossy().into_owned(),
-            ImageSource::Bytes { name, bytes } => format!("{name}:{}", bytes.len()),
+            // Po zawartości, bez nazwy: to samo zdjęcie pod inną nazwą (np. z „Udostępnij” – przeglądarka
+            // nadaje nazwy sama) to duplikat, a dwa różne o tej samej nazwie i długości – nie.
+            ImageSource::Bytes { bytes, hash, .. } => format!("bytes:{}:{hash:016x}", bytes.len()),
             ImageSource::Pixels { name, image } => format!("{name}:{:p}", Arc::as_ptr(image)),
         }
     }
@@ -290,7 +302,7 @@ impl Pickers {
                     let mut out = Vec::with_capacity(files.len());
                     for f in files {
                         let bytes = f.read().await;
-                        out.push(ImageSource::Bytes { name: f.file_name(), bytes: bytes.into() });
+                        out.push(ImageSource::from_bytes(f.file_name(), bytes));
                     }
                     let _ = tx.send(PickerEvent::Files(out, 0));
                     ctx.request_repaint();
@@ -313,7 +325,7 @@ impl Pickers {
                 }
                 let name = f.path().to_string_lossy().into_owned();
                 match f.bytes_async().await {
-                    Ok(bytes) => out.push(ImageSource::Bytes { name, bytes: bytes.into() }),
+                    Ok(bytes) => out.push(ImageSource::from_bytes(name, bytes)),
                     Err(_) => skipped += 1,
                 }
             }

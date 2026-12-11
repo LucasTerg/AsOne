@@ -494,7 +494,9 @@ impl AsOneApp {
         use crate::android::Event;
         for event in crate::android::take_events() {
             match event {
-                Event::Picked(name, bytes) => self.android_picked.push(ImageSource::Bytes { name, bytes: bytes.into() }),
+                // Kotlin czyta zdjęcia po kolei (jeden wątek), więc w buforze są tylko zdjęcia bieżącego
+                // odczytu – do jego zakończenia (PickFinished albo Shared).
+                Event::Picked(source) => self.android_picked.push(source),
                 Event::PickFinished { failed, .. } => {
                     let picked = std::mem::take(&mut self.android_picked);
                     self.pickers.inject(PickerEvent::Files(picked, failed));
@@ -1065,7 +1067,7 @@ impl AsOneApp {
             return;
         }
         let first_new = self.order.len();
-        let sources = files.into_iter().map(|(name, bytes)| ImageSource::Bytes { name, bytes: bytes.into() }).collect();
+        let sources = files.into_iter().map(|(name, bytes)| ImageSource::from_bytes(name, bytes)).collect();
         self.add_sources(sources, 0);
         for id in self.order[first_new..].to_vec() {
             self.open_doc(id);
@@ -1457,7 +1459,7 @@ fn shared_text(text: &str, images_given: usize, images_ok: usize) -> SharedText 
         return SharedText::Ignore;
     }
     let is_link = |word: &str| {
-        let w = word.to_ascii_lowercase();
+        let w = word.trim_start_matches(['"', '„', '“', '«', '\'']).to_ascii_lowercase();
         w.starts_with("http://") || w.starts_with("https://")
     };
     let words: Vec<&str> = text.split_whitespace().filter(|w| !is_link(w)).collect();
@@ -1483,6 +1485,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn klucz_zdjecia_z_bajtow_po_zawartosci() {
+        let key = |name: &str, bytes: &[u8]| ImageSource::from_bytes(name.into(), bytes.to_vec()).key();
+        // Różne zdjęcia o tej samej nazwie i długości – różne klucze.
+        assert_ne!(key("image.bmp", b"czerwony"), key("image.bmp", b"niebiesk"));
+        // To samo zdjęcie pod inną nazwą – duplikat.
+        assert_eq!(key("share_1.jpg", b"zdjecie"), key("share_2.jpg", b"zdjecie"));
+    }
+
+    #[test]
     fn tekst_z_udostepnij() {
         use SharedText::*;
         let name = |s: &str| Name(s.to_string());
@@ -1493,9 +1504,11 @@ mod tests {
         // Cudzysłów, który jest częścią nazwy, zostaje.
         assert_eq!(shared_text("Monitor 27\"", 0, 0), name("Monitor 27\""));
         assert_eq!(shared_text("\"Monitor 27\"\"", 0, 0), name("Monitor 27\""));
-        // Sam adres strony.
+        // Sam adres strony – także w cudzysłowie.
         assert_eq!(shared_text("https://sklep.pl/kubek", 0, 0), LinkOnly);
         assert_eq!(shared_text("HTTPS://SKLEP.PL", 0, 0), LinkOnly);
+        assert_eq!(shared_text("\"https://sklep.pl/kubek\"", 0, 0), LinkOnly);
+        assert_eq!(shared_text("„https://sklep.pl/kubek”", 0, 0), LinkOnly);
         // Zdjęcie z adresem strony (bez podpowiedzi) i zdjęcie bez tekstu.
         assert_eq!(shared_text("https://sklep.pl/kubek", 1, 1), Ignore);
         assert_eq!(shared_text("", 2, 2), Ignore);
