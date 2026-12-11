@@ -708,6 +708,12 @@ pub static EN: &[(&str, &str)] = &[
     ("JPG (bez przezroczystości)", "JPG (no transparency)"),
     ("Jedno okno programu", "Single program window"),
     ("Jedno okno programu: {e}", "Single program window: {e}"),
+    (
+        "Działa starsza wersja AsOne bez obsługi nazwy produktu – otwierane pliki trafiają jeszcze do niej. \
+         To okno przejmie je samo, gdy tamto zostanie zamknięte.",
+        "An older AsOne version without product name support is running – opened files still go to it. \
+         This window takes over automatically once that one is closed.",
+    ),
     ("Nie umiem zapisać w tym formacie – użyj „Zapisz z zakładek”", "Cannot save in this format – use “Save from tabs”"),
     ("Nie zapisano {name}: {e}", "{name} was not saved: {e}"),
     ("PNG (z przezroczystością)", "PNG (with transparency)"),

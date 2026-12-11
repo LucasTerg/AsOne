@@ -407,11 +407,22 @@ impl AsOneApp {
     /// Pliki z wiersza poleceń / „Otwórz za pomocą” oraz opcjonalna nazwa (`--name`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn with_launch(mut self, launch: crate::LaunchArgs) -> Self {
-        if let Some(name) = launch.name {
+        self.apply_launch(launch);
+        self
+    }
+
+    /// Nazwa i pliki z uruchomienia (wiersz poleceń albo kolejne uruchomienie w trybie jednego okna).
+    /// Nazwa dotyczy całego okna, także zdjęć otwartych wcześniej – zob. [`launch_name_applies`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_launch(&mut self, launch: crate::LaunchArgs) {
+        let paths_given = !launch.paths.is_empty();
+        let files = asone_core::imageio::expand_paths(launch.paths);
+        if let Some(name) = launch.name
+            && launch_name_applies(paths_given, &files)
+        {
             self.apply_name(&name);
         }
-        self.open_paths(launch.paths);
-        self
+        self.open_files(files);
     }
 
     pub(super) fn bump_name_epoch(&mut self) {
@@ -430,10 +441,9 @@ impl AsOneApp {
         true
     }
 
-    /// Pliki i foldery na listę, a zdjęcia od razu do zakładek.
+    /// Zdjęcia (już po rozwinięciu folderów) na listę i od razu do zakładek.
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_paths(&mut self, paths: Vec<PathBuf>) {
-        let files = asone_core::imageio::expand_paths(paths);
+    fn open_files(&mut self, files: Vec<PathBuf>) {
         if files.is_empty() {
             return;
         }
@@ -468,10 +478,7 @@ impl AsOneApp {
         let mut any = false;
         while let Some(launch) = self.instance.try_recv() {
             any = true;
-            if let Some(name) = launch.name {
-                self.apply_name(&name);
-            }
-            self.open_paths(launch.paths);
+            self.apply_launch(launch);
         }
         if any {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -1399,9 +1406,36 @@ fn should_clear_name_after_export(
     enabled && any_saved && all_ok && current_name == started_name && current_epoch == started_epoch
 }
 
+/// Czy nazwa z uruchomienia (`--name`, IPC) ma zastąpić bieżącą. Sama nazwa (bez ścieżek, np. z dodatku
+/// do przeglądarki) – tak. Zgłoszenie ze ścieżkami, z których żadna nie jest istniejącym obrazem, nie
+/// zmienia nazwy pracy nad zdjęciami otwartymi wcześniej.
+#[cfg(not(target_arch = "wasm32"))]
+fn launch_name_applies(paths_given: bool, files: &[PathBuf]) -> bool {
+    !paths_given || files.iter().any(|f| f.is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nazwa_z_uruchomienia_tylko_gdy_otwiera_sie_zdjecie() {
+        let dir = std::env::temp_dir().join(format!("asone-launch-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let existing = dir.join("zdjecie.jpg");
+        std::fs::write(&existing, b"x").unwrap();
+        let missing = dir.join("brak.jpg");
+
+        // Sama nazwa (np. dodatek do przeglądarki) – ustawia.
+        assert!(launch_name_applies(false, &[]));
+        // Ścieżki bez żadnego obrazu (po rozwinięciu folderów i filtrze rozszerzeń) – nie ustawia.
+        assert!(!launch_name_applies(true, &[]));
+        // Ścieżka obrazu, którego nie ma na dysku – nie ustawia.
+        assert!(!launch_name_applies(true, std::slice::from_ref(&missing)));
+        // Co najmniej jeden istniejący obraz – ustawia.
+        assert!(launch_name_applies(true, &[missing, existing]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn czyszczenie_nazwy_po_eksporcie_nie_kasuje_nowej_z_ipc() {
