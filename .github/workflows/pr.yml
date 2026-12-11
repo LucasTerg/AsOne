@@ -38,14 +38,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: pr
-      - name: Formatowanie (rustfmt)
-        run: cargo fmt --all --check
       - name: Testy
         run: cargo test --workspace --locked
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Wersja przeglądarkowa (WASM)
         run: cargo check -p asone --target wasm32-unknown-unknown --no-default-features --locked
+      # Na końcu i także po błędzie wcześniejszego kroku: zapomniane `cargo fmt` nie ukrywa wyników
+      # testów, clippy ani WASM, a błędy testów nie ukrywają braku formatowania.
+      - name: Formatowanie (rustfmt)
+        if: ${{ !cancelled() }}
+        run: cargo fmt --all --check
 
   advisories:
     name: Znane luki w zależnościach (RustSec)
