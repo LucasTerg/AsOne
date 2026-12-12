@@ -225,6 +225,8 @@ pub const CAN_SAVE_IN_PLACE: bool = !cfg!(any(target_os = "android", target_arch
 pub const NEW_WINDOW_ENV: &str = "ASONE_NEW_WINDOW";
 /// Jedno okno programu (pliki z menedżera plików do już otwartego okna) – desktop.
 pub const CAN_SINGLE_INSTANCE: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
+/// Odbiornik dodatku przeglądarki (Preferencje › Dodatki przeglądarki) – tylko desktop.
+pub const CAN_RECEIVE_ADDONS: bool = CAN_SINGLE_INSTANCE;
 /// „Wklej smartfon z pliku…” – desktop i przeglądarka.
 pub const CAN_PICK_OVERLAY: bool = !cfg!(target_os = "android");
 
@@ -240,6 +242,8 @@ pub enum PickerEvent {
     /// Wybrane / upuszczone obrazy i liczba pominiętych (nieobsługiwanych) plików.
     Files(Vec<ImageSource>, usize),
     OutputFolder(PathBuf),
+    /// Folder na zdjęcia z dodatku przeglądarki wybrany w Preferencjach.
+    AddonsFolder(PathBuf),
     /// Tekst ze schowka (`auto = true` dla automatycznego odczytu po najechaniu na pole).
     Pasted {
         text: String,
@@ -527,6 +531,26 @@ impl Pickers {
                 }
                 if let Some(dir) = dialog.pick_folder() {
                     let _ = tx.send(PickerEvent::OutputFolder(dir));
+                    ctx.request_repaint();
+                }
+            });
+        }
+        #[cfg(any(target_os = "android", target_arch = "wasm32"))]
+        let _ = start;
+    }
+
+    /// Okno wyboru folderu na zdjęcia z dodatku przeglądarki (desktop).
+    pub fn pick_addons_folder(&self, start: Option<PathBuf>) {
+        #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+        {
+            let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+            run_dialog(move || {
+                let mut dialog = rfd::FileDialog::new().set_title(t!("Folder na zdjęcia z przeglądarki"));
+                if let Some(dir) = start.filter(|d| d.is_dir()) {
+                    dialog = dialog.set_directory(dir);
+                }
+                if let Some(dir) = dialog.pick_folder() {
+                    let _ = tx.send(PickerEvent::AddonsFolder(dir));
                     ctx.request_repaint();
                 }
             });

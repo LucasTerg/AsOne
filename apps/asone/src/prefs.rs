@@ -30,6 +30,30 @@ pub struct PrefsResult {
     pub edit_text: Option<(crate::platform::TextTarget, String)>,
     /// Wznów automatyczne wklejanie ze schowka w bieżącej sesji.
     pub resume_hover_paste: bool,
+    /// „Nowy token” odbiornika dodatku przeglądarki.
+    pub new_addons_token: bool,
+    /// „Wybierz…” folder na zdjęcia z dodatku (okno systemowe).
+    pub pick_addons_folder: bool,
+}
+
+/// Stan odbiornika dodatku przeglądarki (`crate::addons`) pokazywany w Preferencjach.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ReceiverStatus {
+    #[default]
+    Off,
+    Listening(u16),
+    /// Port zajęty przez inny program (mostek `asone-bridge`, drugie okno AsOne) – kolejna próba za chwilę.
+    PortBusy(u16),
+    Error(String),
+}
+
+/// Dodatki przeglądarki: stan, token i folder domyślny (tylko desktop, tylko przy otwartej sekcji).
+pub struct AddonsView {
+    /// Opcja w zastosowanych ustawieniach (szkic może się różnić do „Zastosuj”).
+    pub enabled: bool,
+    pub status: ReceiverStatus,
+    pub token: Result<String, String>,
+    pub default_folder: String,
 }
 
 /// Android: pole klucza otwiera systemowe okno z klawiaturą (pola egui jej tam nie dostają).
@@ -63,6 +87,16 @@ impl PrefsDialog {
         }
     }
 
+    /// Folder na zdjęcia z dodatku wybrany w oknie „Wybierz…” trafia do szkicu ustawień.
+    pub fn set_addons_folder(&mut self, path: std::path::PathBuf) {
+        self.draft.addons_folder = path.display().to_string();
+    }
+
+    /// Folder z pola w szkicu (start okna „Wybierz…”).
+    pub fn draft_addons_folder(&self) -> &str {
+        &self.draft.addons_folder
+    }
+
     /// Plik wybrany w oknie „Wybierz…” trafia do szkicu ustawień.
     pub fn set_model_path(&mut self, path: std::path::PathBuf) {
         let p = path.display().to_string();
@@ -76,7 +110,13 @@ impl PrefsDialog {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, download: Option<&DownloadView>, hover_paste_paused: bool) -> PrefsResult {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        download: Option<&DownloadView>,
+        hover_paste_paused: bool,
+        addons: Option<&AddonsView>,
+    ) -> PrefsResult {
         let mut result = PrefsResult::default();
         if !self.open {
             return result;
@@ -127,7 +167,11 @@ impl PrefsDialog {
                         (PrefsSection::Retouch, t!("Retusz (LaMa)")),
                         (PrefsSection::Upscale, t!("Powiększanie (waifu2x)")),
                         (PrefsSection::Replicate, t!("Replicate (AI online)")),
+                        (PrefsSection::Addons, t!("Dodatki przeglądarki")),
                     ] {
+                        if section == PrefsSection::Addons && !crate::platform::CAN_RECEIVE_ADDONS {
+                            continue;
+                        }
                         if ui.add_sized(vec2(164.0, 26.0), egui::Button::selectable(self.section == section, label)).clicked() {
                             self.section = section;
                         }
@@ -151,6 +195,7 @@ impl PrefsDialog {
                                 PrefsSection::Retouch => retouch_page(ui, &mut self.draft, download, &mut result),
                                 PrefsSection::Upscale => upscale_page(ui, &mut self.draft),
                                 PrefsSection::Replicate => replicate_page(ui, &mut self.draft, &mut result),
+                                PrefsSection::Addons => addons_page(ui, &mut self.draft, addons, &mut result),
                             }
                         });
                     });
@@ -322,6 +367,88 @@ fn interface_page(ui: &mut Ui, s: &mut Settings) {
     ui.add_space(10.0);
     if ui.button(t!("Przywróć domyślne")).clicked() {
         s.reset_section(PrefsSection::Interface);
+    }
+}
+
+fn addons_page(ui: &mut Ui, s: &mut Settings, view: Option<&AddonsView>, result: &mut PrefsResult) {
+    let pal = theme::p();
+    ui.heading(t!("Dodatki przeglądarki"));
+    ui.add_space(4.0);
+    ui.label(t!("Dodatek AsOne do Chrome, Brave i Chromium wysyła zaznaczone na stronie zdjęcia i nazwę produktu prosto do tego okna."));
+    ui.add_space(6.0);
+    egui::Grid::new("prefs_addons").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
+        row(ui, "", |ui| {
+            ui.checkbox(&mut s.addons_receive, t!("Odbieraj zdjęcia z przeglądarki")).on_hover_text(t!(
+                "AsOne nasłuchuje tylko na tym komputerze (127.0.0.1) i przyjmuje zdjęcia wyłącznie od dodatku z tokenem."
+            ));
+        });
+        let Some(view) = view else { return };
+        row(ui, t!("Stan"), |ui| {
+            ui.vertical(|ui| {
+                match &view.status {
+                    ReceiverStatus::Off => ui.colored_label(pal.text_dim, t!("Wyłączony")),
+                    ReceiverStatus::Listening(port) => ui.colored_label(pal.ok(), t!("✔ Odbiera na 127.0.0.1:{port}", port = port)),
+                    ReceiverStatus::PortBusy(port) => ui.colored_label(
+                        pal.warning,
+                        t!(
+                            "Port {port} zajęty – zdjęcia odbiera inny program (np. mostek asone-bridge albo drugie okno AsOne). \
+                             AsOne co kilka sekund sprawdza, czy port się zwolnił.",
+                            port = port
+                        ),
+                    ),
+                    ReceiverStatus::Error(e) => ui.colored_label(pal.warning, t!("Nie działa: {e}", e = e)),
+                };
+                if s.addons_receive != view.enabled {
+                    ui.small(t!("Zmiana zadziała po „Zastosuj”."));
+                }
+            });
+        });
+        row(ui, t!("Token"), |ui| {
+            ui.vertical(|ui| {
+                match &view.token {
+                    Ok(token) => {
+                        ui.horizontal(|ui| {
+                            ui.monospace(crate::settings::masked_key(token));
+                            if ui.button(t!("Kopiuj")).clicked() {
+                                ui.ctx().copy_text(token.clone());
+                            }
+                            if ui
+                                .button(t!("Nowy token"))
+                                .on_hover_text(t!("Stary token przestaje działać od razu – wklej nowy w Opcjach dodatku."))
+                                .clicked()
+                            {
+                                result.new_addons_token = true;
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        ui.colored_label(pal.warning, t!("Nie udało się zapisać tokenu: {e}", e = e));
+                    }
+                }
+                ui.small(t!("Wklej go w Opcjach dodatku; adres zostaje http://127.0.0.1:47321."));
+            });
+        });
+        row(ui, t!("Folder"), |ui| {
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut s.addons_folder).hint_text(&view.default_folder).desired_width(250.0));
+                    if ui.button(t!("Wybierz…")).clicked() {
+                        result.pick_addons_folder = true;
+                    }
+                });
+                ui.small(t!("Każdy produkt trafia do podfolderu z jego nazwą. Puste pole – folder domyślny."));
+            });
+        });
+    });
+    ui.add_space(8.0);
+    ui.colored_label(
+        pal.text_dim,
+        RichText::new(t!("Gdy AsOne jest otwarty, mostek asone-bridge nie jest potrzebny – zatrzymaj go, bo zajmuje ten sam port."))
+            .small(),
+    );
+    ui.add_space(10.0);
+    if ui.button(t!("Przywróć domyślne")).clicked() {
+        s.reset_section(PrefsSection::Addons);
     }
 }
 
