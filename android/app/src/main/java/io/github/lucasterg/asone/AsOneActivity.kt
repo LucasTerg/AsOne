@@ -288,9 +288,7 @@ class AsOneActivity : GameActivity() {
                 for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris += it }
             }
         }
-        // Tylko content:// (dostawca treści nadawcy). Adres file:// AsOne otwierałby ze swoimi
-        // uprawnieniami – także własne prywatne pliki, które wskazałaby inna aplikacja.
-        return uris.filterNotNull().filter { it.scheme == ContentResolver.SCHEME_CONTENT }.distinct()
+        return uris.filterNotNull().distinct()
     }
 
     /**
@@ -304,6 +302,10 @@ class AsOneActivity : GameActivity() {
         var ok = 0
         for (uri in uris.take(SHARE_MAX_IMAGES)) {
             if (budget.get() <= 0) break
+            // Tylko content:// (dostawca treści nadawcy). Adres file:// AsOne otwierałby ze swoimi
+            // uprawnieniami – także własne prywatne pliki, które wskazałaby inna aplikacja. Taki adres
+            // liczy się jako nieodczytany: nazwa z tekstu nie zmieni się, gdy nie wczytano żadnego zdjęcia.
+            if (uri.scheme != ContentResolver.SCHEME_CONTENT) continue
             val result = fetchAndSend(uri, requireImage = true, maxBytes = SHARE_MAX_IMAGE_BYTES, budget = budget)
             if (result == Read.OK) ok++
             if (result == Read.STALLED) break
