@@ -3,6 +3,7 @@ package io.github.lucasterg.asone
 import android.content.ClipboardManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
@@ -275,7 +276,7 @@ class AsOneActivity : GameActivity() {
     }
 
     private fun sharedUris(intent: Intent, action: String): List<Uri> {
-        val uris = mutableListOf<Uri>()
+        val uris = mutableListOf<Uri?>()
         if (action == Intent.ACTION_SEND_MULTIPLE) {
             IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { uris += it }
         } else {
@@ -287,7 +288,9 @@ class AsOneActivity : GameActivity() {
                 for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris += it }
             }
         }
-        return uris.distinct()
+        // Tylko content:// (dostawca treści nadawcy). Adres file:// AsOne otwierałby ze swoimi
+        // uprawnieniami – także własne prywatne pliki, które wskazałaby inna aplikacja.
+        return uris.filterNotNull().filter { it.scheme == ContentResolver.SCHEME_CONTENT }.distinct()
     }
 
     /**
