@@ -158,7 +158,9 @@ w inne miejsce. Na telefonie (Android) ekran startowy to tylko dwa duże przycis
 i Dodaj folder (systemowe okno folderu) – a lista, opcje i zdjęcia są zakładkami na jednym pasku,
 na całą szerokość ekranu. Zdjęcia można też wysłać z innej aplikacji: **Udostępnij → AsOne**
 (Galeria, przeglądarka, komunikator); tekst zaznaczony na stronie i udostępniony tak samo trafia do
-pola nazwy.
+pola nazwy. Na komputerze zdjęcia i nazwę produktu ze strony przysyła dodatek AsOne do przeglądarki
+(Chrome, Brave, Chromium): Ustawienia › Preferencje › **Dodatki przeglądarki** – „Odbieraj zdjęcia
+z przeglądarki” i token do wklejenia w Opcjach dodatku.
 
 **Narzędzia AI** (panel narzędzi, zakładki – każde narzędzie można wyłączyć w Preferencjach, wtedy
 znika z panelu i z menu zdjęcia):

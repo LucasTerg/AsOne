@@ -459,6 +459,10 @@ pub struct Settings {
     /// Jedno okno programu: pliki otwierane z menedżera plików (np. Dolphin) trafiają do już
     /// otwartego okna zamiast do nowego (desktop).
     pub single_instance: bool,
+    /// Odbiornik dodatku przeglądarki (desktop): nasłuch na 127.0.0.1:47321 – zob. `crate::addons`.
+    pub addons_receive: bool,
+    /// Folder na zdjęcia z dodatku (pusty = `Pobrane/AsOne`).
+    pub addons_folder: String,
     /// Ostatnio otwierane foldery (ekran startowy), najnowsze pierwsze.
     pub recent_folders: Vec<String>,
 
@@ -573,6 +577,8 @@ impl Default for Settings {
             bar_style: BarStyle::Flat,
             check_updates: true,
             single_instance: false,
+            addons_receive: false,
+            addons_folder: String::new(),
             recent_folders: Vec::new(),
             replicate_enabled: true,
             replicate_key: String::new(),
@@ -979,6 +985,11 @@ impl Settings {
                 self.name_suffix = d.name_suffix;
                 self.clear_name_after_export = d.clear_name_after_export;
             }
+            // Token dodatku jest w osobnym pliku – „Przywróć domyślne” go nie zmienia.
+            PrefsSection::Addons => {
+                self.addons_receive = d.addons_receive;
+                self.addons_folder = d.addons_folder;
+            }
         }
     }
 }
@@ -993,6 +1004,7 @@ pub enum PrefsSection {
     Retouch,
     Upscale,
     Replicate,
+    Addons,
 }
 
 /// Katalog modeli AI w danych aplikacji (np. `~/.local/share/asone/models`).
@@ -1079,6 +1091,8 @@ mod tests {
         assert!(!s.ai_gpu);
         assert_eq!(s.tab_title, TabTitle::Full);
         assert!(!s.single_instance);
+        assert!(!s.addons_receive);
+        assert!(s.addons_folder.is_empty());
         assert_eq!(s.export_format, ExportFormat::Jpeg);
         assert!(!s.hide_export_format);
     }
@@ -1093,6 +1107,11 @@ mod tests {
         assert_eq!(s.export_format, ExportFormat::Jpeg);
         s.reset_section(PrefsSection::Interface);
         assert!(!s.single_instance);
+
+        let mut s = Settings { addons_receive: true, addons_folder: "/zdjecia".into(), ..Settings::default() };
+        assert_eq!(settings_from_ron(&ron::to_string(&s).unwrap()), s);
+        s.reset_section(PrefsSection::Addons);
+        assert!(!s.addons_receive && s.addons_folder.is_empty());
     }
 
     #[test]

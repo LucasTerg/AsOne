@@ -237,6 +237,9 @@ fn menu_contents(index: usize, ui: &mut Ui, settings: &Settings, state: MenuStat
                 if item(ui, t!("Usuwanie tła (AI)…"), "") {
                     out.push(MenuAction::Preferences(PrefsSection::Ai));
                 }
+                if crate::platform::CAN_RECEIVE_ADDONS && item(ui, t!("Dodatki przeglądarki…"), "") {
+                    out.push(MenuAction::Preferences(PrefsSection::Addons));
+                }
             });
             ui.menu_button(t!("Motyw"), |ui| {
                 for kind in ThemeKind::ALL {

@@ -197,6 +197,9 @@ pub struct AsOneApp {
     /// Jedno okno programu: nasłuch na pliki z kolejnych uruchomień (gdy włączone w Preferencjach).
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     instance: crate::instance::InstanceState,
+    /// Odbiornik dodatku przeglądarki (gdy włączony w Preferencjach).
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    addons: crate::addons::ReceiverState,
     report: Option<ExportReport>,
     ai_download: Option<AiDownload>,
     dialogs: Dialogs,
@@ -368,6 +371,8 @@ impl AsOneApp {
             saving: Vec::new(),
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             instance: crate::instance::InstanceState::default(),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            addons: crate::addons::ReceiverState::default(),
             report: None,
             ai_download: None,
             dialogs: Dialogs::default(),
@@ -482,10 +487,42 @@ impl AsOneApp {
             self.apply_launch(launch);
         }
         if any {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            bring_to_front(ctx);
         }
+    }
+
+    /// Dodatek przeglądarki: nasłuch według Preferencji; zdjęcia i nazwa z dodatku otwierają się tutaj
+    /// tak jak pliki z kolejnego uruchomienia (zob. [`Self::apply_launch`]).
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    fn poll_addons(&mut self, ctx: &egui::Context) {
+        self.addons.sync(self.settings.addons_receive, &self.settings.addons_folder, ctx);
+        let mut any = false;
+        while let Some(launch) = self.addons.try_recv() {
+            any = true;
+            self.apply_launch(launch);
+        }
+        if any {
+            bring_to_front(ctx);
+        }
+    }
+
+    /// Stan odbiornika dla Preferencji – tylko przy otwartej sekcji (token powstaje dopiero wtedy).
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    fn addons_view(&mut self) -> Option<crate::prefs::AddonsView> {
+        if !self.prefs.open || self.prefs.section != crate::settings::PrefsSection::Addons {
+            return None;
+        }
+        Some(crate::prefs::AddonsView {
+            enabled: self.settings.addons_receive,
+            status: self.addons.status().clone(),
+            token: self.addons.token(),
+            default_folder: self.addons.default_folder().display().to_string(),
+        })
+    }
+
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    fn addons_view(&mut self) -> Option<crate::prefs::AddonsView> {
+        None
     }
 
     /// Android: zdarzenia z powłoki Kotlin (zdjęcia, schowek, tekst) i kolor ikon paska stanu.
@@ -641,6 +678,7 @@ impl AsOneApp {
         {
             self.poll_saving();
             self.poll_instance(ctx);
+            self.poll_addons(ctx);
         }
         for msg in self.loader.rx.try_iter().collect::<Vec<_>>() {
             match msg {
@@ -803,6 +841,7 @@ impl AsOneApp {
             match event {
                 PickerEvent::Files(sources, skipped) => self.add_sources(sources, skipped),
                 PickerEvent::OutputFolder(dir) => self.out_dir = Some(dir),
+                PickerEvent::AddonsFolder(dir) => self.prefs.set_addons_folder(dir),
                 PickerEvent::OverlayImage(id, result) => match result {
                     Ok(img) => {
                         if let Some(doc) = self.docs.get_mut(&id) {
@@ -1304,7 +1343,8 @@ impl AsOneApp {
         self.report_window(&ctx);
         self.dialogs_ui(&ctx);
         let view = self.ai_download.as_ref().map(|d| DownloadView { model: d.model, done: d.done, total: d.total });
-        let prefs = self.prefs.show(&ctx, view.as_ref(), self.auto_paste_paused_session);
+        let addons = self.addons_view();
+        let prefs = self.prefs.show(&ctx, view.as_ref(), self.auto_paste_paused_session, addons.as_ref());
         if prefs.resume_hover_paste {
             self.auto_paste_paused_session = false;
             self.hover_ignored_clip = None;
@@ -1335,6 +1375,19 @@ impl AsOneApp {
         }
         if let Some((model, path, token)) = prefs.download {
             self.start_model_download(&ctx, model, path, token);
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        {
+            if prefs.new_addons_token
+                && let Err(e) = self.addons.regenerate_token()
+            {
+                self.toast(t!("Nie udało się zapisać tokenu: {e}", e = e), true);
+            }
+            if prefs.pick_addons_folder {
+                let typed = self.prefs.draft_addons_folder().trim();
+                let start = if typed.is_empty() { self.addons.default_folder().to_path_buf() } else { PathBuf::from(typed) };
+                self.pickers.pick_addons_folder(Some(start));
+            }
         }
         #[cfg(target_os = "android")]
         if let Some((target, current)) = prefs.edit_text {
@@ -1434,6 +1487,14 @@ fn should_clear_name_after_export(
 /// do przeglądarki) – tak. Zgłoszenie ze ścieżkami, z których żadna nie jest istniejącym obrazem, nie
 /// zmienia nazwy pracy nad zdjęciami otwartymi wcześniej.
 #[cfg(not(target_arch = "wasm32"))]
+/// Okno na wierzch po plikach z kolejnego uruchomienia albo z dodatku przeglądarki.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn bring_to_front(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+}
+
 fn launch_name_applies(paths_given: bool, files: &[PathBuf]) -> bool {
     !paths_given || files.iter().any(|f| f.is_file())
 }

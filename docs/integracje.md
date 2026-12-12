@@ -42,3 +42,33 @@ uruchomienie to osobne okno.
 - Nazwa dotyczy całego okna – także zdjęć otwartych wcześniej: ich następny eksport dostanie nową nazwę.
 - Starsza wersja AsOne (bez `--name`) przyjmuje tylko same ścieżki. Gdy taka działa, uruchomienie
   z nazwą otwiera nowe okno, a to po zamknięciu starszej wersji samo przejmuje rolę jedynego okna.
+
+## Dodatek do przeglądarki
+
+Z włączoną opcją Preferencje › **Dodatki przeglądarki** › „Odbieraj zdjęcia z przeglądarki” okno AsOne
+samo odbiera zdjęcia z dodatku – bez mostka `asone-bridge`. Nasłuchuje pod tym samym adresem i z tym
+samym API co mostek, więc dodatek działa bez zmian: w jego Opcjach zostaje adres
+`http://127.0.0.1:47321`, a token kopiuje się z Preferencji („Kopiuj”).
+
+| Zgłoszenie | Odpowiedź |
+|---|---|
+| `GET /health` | `{"ok": true, "asone_found": true, "asone_bin": "odbiornik w AsOne 0.1.x", "receiver": "asone", "version": "0.1.x"}` |
+| `POST /open` z `{"name": "…", "images": [{"filename": "…", "data_base64": "…"}]}` | `{"ok": true, "name": "…", "saved": ["…"], "count": N}` |
+
+Błąd: `{"ok": false, "error": "…"}` z kodem 400, 403, 404, 405, 408, 411, 413, 431, 500 albo 503.
+
+- Zdjęcia zapisują się w folderze z Preferencji (domyślnie `Pobrane/AsOne`), w podfolderze z nazwy
+  produktu, i od razu otwierają się w tym oknie. Nazwa produktu działa jak `--name` (sama nazwa, bez
+  zdjęć, zmienia tylko nazwę w oknie).
+- Każde zgłoszenie wymaga nagłówka `X-AsOne-Token`. Token jest w pliku `addons-token` w katalogu danych
+  AsOne (prawa tylko dla właściciela); „Nowy token” w Preferencjach unieważnia stary od razu.
+- `Host` musi być `127.0.0.1:47321` albo `localhost:47321`. `POST` i `OPTIONS` tylko z nagłówkiem
+  `Origin: chrome-extension://…`; `GET` także bez `Origin` (worker dodatku go nie wysyła), ale nie ze
+  strony WWW.
+- Limity: treść do 128 MiB z wymaganym `Content-Length`, do 100 zdjęć w zgłoszeniu, najwyżej
+  4 połączenia naraz, 30 s na każdą operację. Zdjęcia tylko w formatach, które AsOne otwiera
+  (JPEG, PNG, WebP, AVIF, TIFF, BMP – rozpoznawane po zawartości). Pliki nigdy nie są nadpisywane:
+  przy powtórzonej nazwie powstaje `nazwa-2.jpg`.
+- Gdy port jest zajęty (działa mostek albo drugie okno AsOne), Preferencje pokazują „Port 47321 zajęty”,
+  a okno co kilka sekund próbuje ponownie. Mostek przydaje się nadal wtedy, gdy zdjęcia mają trafiać
+  do AsOne, który jeszcze nie jest otwarty.

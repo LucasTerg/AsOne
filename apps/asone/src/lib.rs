@@ -7,6 +7,8 @@
 // Najpierw: makro `t!` (tłumaczenia) dostępne w pozostałych modułach.
 #[macro_use]
 pub mod i18n;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod addons;
 pub mod ai;
 #[cfg(target_os = "android")]
 pub mod android;
