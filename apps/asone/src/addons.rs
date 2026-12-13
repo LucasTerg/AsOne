@@ -953,7 +953,7 @@ mod tests {
 
     #[test]
     fn nazwy_folderow_i_plikow_jak_w_mostku() {
-        assert_eq!(folder_slug("Odkurzacz  THOMAS Aqua"), "Odkurzacz-THOMAS-Aqua");
+        assert_eq!(folder_slug("Nazwa  MARKA Model"), "Nazwa-MARKA-Model");
         assert_eq!(folder_slug("  a / b : c?  "), "a-b-c");
         assert_eq!(folder_slug(" .. "), "inbox");
         assert_eq!(folder_slug(""), "inbox");
