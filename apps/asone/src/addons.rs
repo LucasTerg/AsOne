@@ -6,8 +6,8 @@
 //! (podfolder z nazwy produktu) i od razu otwierają w tym oknie.
 //!
 //! Zabezpieczenia jak w mostku, a do tego nagłówek `Host`:
-//! - nasłuch tylko na 127.0.0.1 i tylko z włączoną opcją (domyślnie wyłączona); po wyłączeniu zgłoszenia
-//!   jeszcze w toku nie zapisują już niczego;
+//! - nasłuch tylko na 127.0.0.1 i tylko z włączoną opcją (domyślnie wyłączona); po wyłączeniu nic już nie
+//!   trafia do okna, a zgłoszenie jeszcze w toku usuwa zapisane pliki;
 //! - token `X-AsOne-Token` porównywany w stałym czasie; plik `addons-token` w katalogu danych AsOne,
 //!   z prawami tylko dla właściciela, to jedyne źródło tokenu – nasłuch czyta go przy każdym zgłoszeniu
 //!   (i jeszcze raz przed zapisem), więc „Nowy token” z dowolnego okna działa od razu;
@@ -25,7 +25,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -56,10 +56,9 @@ const RETRY_BIND: Duration = Duration::from_secs(5);
 struct Config {
     token_file: PathBuf,
     folder: PathBuf,
-    /// Nasłuch zatrzymany (opcja wyłączona albo okno się zamyka). Zgłoszenie trzyma blokadę do odczytu przez
-    /// cały zapis i przekazanie do okna, a zatrzymanie czeka na blokadę do zapisu – po wyłączeniu nic już się
-    /// nie zapisze.
-    stopped: Arc<RwLock<bool>>,
+    /// Nasłuch zatrzymany (opcja wyłączona albo okno się zamyka). Zgłoszenie sprawdza to pod blokadą
+    /// konfiguracji w chwili przekazania do okna – po wyłączeniu nic już do okna nie trafi.
+    stopped: bool,
 }
 
 type Shared = Arc<Mutex<Config>>;
@@ -131,7 +130,7 @@ impl ReceiverState {
                 Err(None) => return Ok(None),
                 Err(Some(e)) => return Err(e),
             };
-            let config = Arc::new(Mutex::new(Config { token_file, folder, stopped: Arc::new(RwLock::new(false)) }));
+            let config = Arc::new(Mutex::new(Config { token_file, folder, stopped: false }));
             Server::start(listener, config, self.tx.clone(), ctx.clone()).map(Some)
         });
         match started {
@@ -260,9 +259,8 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        // Czeka na zgłoszenia w trakcie zapisu; następne nie zapiszą już niczego.
-        let stopped = lock(&self.config).stopped.clone();
-        *stopped.write().unwrap_or_else(PoisonError::into_inner) = true;
+        // Krótka blokada, bez czekania na dysk: zgłoszenia w trakcie zapisu same usuną swoje pliki.
+        lock(&self.config).stopped = true;
         self.stop.store(true, Ordering::Relaxed);
         // Budzi `accept`, żeby wątek zauważył zatrzymanie i zwolnił port.
         let _ = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)), Duration::from_millis(200));
@@ -611,14 +609,13 @@ fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Se
     drop(images);
 
     // Odbiór wyłączony albo „Nowy token” w trakcie odbioru treści – zgłoszenie nie zapisuje już niczego.
-    // Blokada trwa do przekazania zgłoszenia do okna, więc wyłączenie nie wypadnie w połowie zapisu.
-    let (folder, gate) = {
+    const STOPPED: &str = "Odbiór zdjęć w AsOne został wyłączony";
+    let (folder, stopped) = {
         let config = lock(config);
-        (config.folder.clone(), config.stopped.clone())
+        (config.folder.clone(), config.stopped)
     };
-    let stopped = gate.read().unwrap_or_else(PoisonError::into_inner);
-    if *stopped {
-        return Reply::error(503, origin, "Odbiór zdjęć w AsOne został wyłączony");
+    if stopped {
+        return Reply::error(503, origin, STOPPED);
     }
     if !token_valid(Some(token), config) {
         return Reply::error(403, origin, "Token zmieniono w trakcie zgłoszenia – wyślij ponownie z nowym tokenem");
@@ -632,12 +629,20 @@ fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Se
             Err(SaveError::Io(e)) => return Reply::error(500, origin, format!("Nie udało się zapisać obrazów: {e}")),
         }
     };
+    #[cfg(test)]
+    tests::after_save();
+    // Przekazanie do okna pod blokadą, pod którą wyłączenie ustawia `stopped`: po wyłączeniu żadne zgłoszenie
+    // nie trafi już do okna, a pliki zapisane w międzyczasie są usuwane. Zapis idzie bez blokady, więc
+    // wyłączenie (w wątku okna) nie czeka na dysk; wysłanie do kolejki jest natychmiastowe.
     let launch = LaunchArgs { paths: saved.clone(), name: (!name.is_empty()).then(|| name.clone()) };
-    if tx.send(launch).is_err() {
+    let sent = {
+        let config = lock(config);
+        if config.stopped { Err(STOPPED) } else { tx.send(launch).map_err(|_| "AsOne się zamyka – spróbuj ponownie") }
+    };
+    if let Err(error) = sent {
         remove_quietly(&saved);
-        return Reply::error(503, origin, "AsOne się zamyka – spróbuj ponownie");
+        return Reply::error(503, origin, error);
     }
-    drop(stopped);
     ctx.request_repaint();
     let saved_text: Vec<String> = saved.iter().map(|p| p.display().to_string()).collect();
     Reply::json(200, origin, json!({ "ok": true, "name": (!name.is_empty()).then_some(name), "saved": saved_text, "count": saved.len() }))
@@ -1169,14 +1174,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Wyłączenie odbioru czeka na zgłoszenie w trakcie zapisu; potem żadne zgłoszenie nic już nie zapisze.
+    thread_local! {
+        /// Wstrzymanie zgłoszenia między zapisem plików a przekazaniem do okna (tylko w wątku danego testu).
+        static AFTER_SAVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn after_save() {
+        if let Some(pause) = AFTER_SAVE.with(|hook| hook.borrow_mut().take()) {
+            pause();
+        }
+    }
+
+    /// Prawdziwe zgłoszenie wstrzymane po zapisie plików: wyłączenie odbioru nie czeka na nie, a zgłoszenie
+    /// kończy się 503, nie trafia do okna i usuwa swoje pliki. Kolejne zgłoszenie nic już nie zapisuje.
     #[test]
-    fn wylaczenie_czeka_na_zapis_w_toku() {
+    fn wylaczenie_w_trakcie_zapisu() {
         let dir = temp_dir("wylaczenie");
         let (state, _port, token) = receiver(&dir);
         let config = state.server.as_ref().unwrap().config.clone();
-        let gate = lock(&config).stopped.clone();
-        let saving = gate.read().unwrap(); // zgłoszenie w trakcie zapisu
+        let (saved_tx, saved_rx) = crossbeam_channel::bounded::<()>(0);
+        let (go_tx, go_rx) = crossbeam_channel::bounded::<()>(0);
+        let request = {
+            let (config, token, tx) = (config.clone(), token.clone(), state.tx.clone());
+            std::thread::spawn(move || {
+                AFTER_SAVE.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        saved_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                    }));
+                });
+                let body = json!({ "name": "W toku", "images": [{ "data_base64": b64(PNG) }] }).to_string();
+                open(body.as_bytes(), &token, Some(EXT), &config, &tx, &egui::Context::default())
+            })
+        };
+        saved_rx.recv_timeout(Duration::from_secs(5)).expect("zgłoszenie zapisało plik");
+        let file = dir.join("zdjecia").join("W-toku").join("image.png");
+        assert!(file.exists());
+
+        // Wyłączenie w wątku okna kończy się od razu, choć zgłoszenie jeszcze trwa.
         let (done_tx, done_rx) = crossbeam_channel::bounded(1);
         let stopper = std::thread::spawn(move || {
             let mut state = state;
@@ -1184,11 +1219,15 @@ mod tests {
             done_tx.send(()).unwrap();
             state
         });
-        assert!(done_rx.recv_timeout(Duration::from_millis(300)).is_err(), "wyłączenie czeka na zapis w toku");
-        drop(saving);
-        done_rx.recv_timeout(Duration::from_secs(5)).expect("wyłączenie po zakończeniu zapisu");
+        done_rx.recv_timeout(Duration::from_secs(2)).expect("wyłączenie nie czeka na zapis");
         let mut state = stopper.join().unwrap();
         assert_eq!(state.status(), &ReceiverStatus::Off);
+
+        go_tx.send(()).unwrap();
+        let reply = request.join().unwrap();
+        assert_eq!(reply.status, 503, "{}", reply.body);
+        assert_eq!(state.try_recv(), None, "po wyłączeniu nic nie trafia do okna");
+        assert!(!file.exists(), "pliki zgłoszenia usunięte");
 
         let body = json!({ "name": "Po wyłączeniu", "images": [{ "data_base64": b64(PNG) }] }).to_string();
         let reply = open(body.as_bytes(), &token, Some(EXT), &config, &state.tx, &egui::Context::default());
