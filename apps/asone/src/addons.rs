@@ -6,7 +6,8 @@
 //! (podfolder z nazwy produktu) i od razu otwierają w tym oknie.
 //!
 //! Zabezpieczenia jak w mostku, a do tego nagłówek `Host`:
-//! - nasłuch tylko na 127.0.0.1 i tylko z włączoną opcją (domyślnie wyłączona);
+//! - nasłuch tylko na 127.0.0.1 i tylko z włączoną opcją (domyślnie wyłączona); po wyłączeniu zgłoszenia
+//!   jeszcze w toku nie zapisują już niczego;
 //! - token `X-AsOne-Token` porównywany w stałym czasie; plik `addons-token` w katalogu danych AsOne,
 //!   z prawami tylko dla właściciela, to jedyne źródło tokenu – nasłuch czyta go przy każdym zgłoszeniu
 //!   (i jeszcze raz przed zapisem), więc „Nowy token” z dowolnego okna działa od razu;
@@ -55,6 +56,8 @@ const RETRY_BIND: Duration = Duration::from_secs(5);
 struct Config {
     token_file: PathBuf,
     folder: PathBuf,
+    /// Nasłuch zatrzymany (opcja wyłączona albo okno się zamyka).
+    stopped: bool,
 }
 
 type Shared = Arc<Mutex<Config>>;
@@ -126,7 +129,7 @@ impl ReceiverState {
                 Err(None) => return Ok(None),
                 Err(Some(e)) => return Err(e),
             };
-            let config = Arc::new(Mutex::new(Config { token_file, folder }));
+            let config = Arc::new(Mutex::new(Config { token_file, folder, stopped: false }));
             Server::start(listener, config, self.tx.clone(), ctx.clone()).map(Some)
         });
         match started {
@@ -202,7 +205,7 @@ impl ReceiverState {
     }
 }
 
-/// Nasłuch; zatrzymuje się przy `Drop` (zgłoszenia w toku kończą się same).
+/// Nasłuch; zatrzymuje się przy `Drop` (zgłoszenia w toku kończą się bez zapisu).
 struct Server {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -255,6 +258,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        lock(&self.config).stopped = true;
         self.stop.store(true, Ordering::Relaxed);
         // Budzi `accept`, żeby wątek zauważył zatrzymanie i zwolnił port.
         let _ = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)), Duration::from_millis(200));
@@ -602,11 +606,17 @@ fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Se
     }
     drop(images);
 
-    // „Nowy token” w trakcie odbioru treści – zgłoszenie ze starym nie zapisuje już niczego.
+    // Odbiór wyłączony albo „Nowy token” w trakcie odbioru treści – zgłoszenie nie zapisuje już niczego.
+    let (folder, stopped) = {
+        let config = lock(config);
+        (config.folder.clone(), config.stopped)
+    };
+    if stopped {
+        return Reply::error(503, origin, "Odbiór zdjęć w AsOne został wyłączony");
+    }
     if !token_valid(Some(token), config) {
         return Reply::error(403, origin, "Token zmieniono w trakcie zgłoszenia – wyślij ponownie z nowym tokenem");
     }
-    let folder = lock(config).folder.clone();
     let saved = if decoded.is_empty() {
         Vec::new()
     } else {
@@ -1033,10 +1043,16 @@ mod tests {
         let (status, _) = get(port, &format!("127.0.0.1:{port}"), &fresh, None);
         assert_eq!(status, 200);
 
-        // Wyłączenie zwalnia port.
+        // Wyłączenie zwalnia port, a zgłoszenie jeszcze w toku nie zapisuje już niczego.
+        let config = state.server.as_ref().unwrap().config.clone();
         state.sync(false, "", &egui::Context::default());
         assert_eq!(state.status(), &ReceiverStatus::Off);
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+        let body = json!({ "name": "Po wyłączeniu", "images": [{ "data_base64": b64(PNG) }] }).to_string();
+        let reply = open(body.as_bytes(), &fresh, Some(EXT), &config, &state.tx, &egui::Context::default());
+        assert_eq!(reply.status, 503, "{}", reply.body);
+        assert_eq!(state.try_recv(), None);
+        assert!(!dir.join("zdjecia").join("Po-wyłączeniu").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
