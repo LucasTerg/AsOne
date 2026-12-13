@@ -335,6 +335,7 @@ name = "asone-core"
 version = "0.1.37"
 dependencies = [
  "avif-decode",
+ "avif-parse",
  "deunicode",
  "fast_image_resize",
  "image",

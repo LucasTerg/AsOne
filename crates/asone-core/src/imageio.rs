@@ -20,9 +20,10 @@ pub fn is_avif(bytes: &[u8]) -> bool {
 
 /// Dekoduje AVIF do RGBA 8 bit (10/12 bit → 8 bit).
 #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
-pub fn decode_avif(bytes: &[u8]) -> Result<RgbaImage, String> {
+pub fn decode_avif(bytes: &[u8], max_alloc: u64) -> Result<RgbaImage, String> {
     use avif_decode::Image;
     let err = |e: &dyn std::fmt::Display| format!("Błąd dekodowania AVIF: {e}");
+    check_avif_size(bytes, max_alloc)?;
     let image = avif_decode::Decoder::from_avif(bytes).and_then(|d| d.to_image()).map_err(|e| err(&e))?;
     // Obrazy 10/12-bitowe dekoder zwraca w pełnym zakresie 16 bit.
     let f16 = |v: u16| (v >> 8) as u8;
@@ -55,8 +56,28 @@ pub fn decode_avif(bytes: &[u8]) -> Result<RgbaImage, String> {
     RgbaImage::from_raw(w as u32, h as u32, px).ok_or_else(|| err(&"zły rozmiar obrazu"))
 }
 
+/// Limit pamięci dla AVIF jak w [`decode_reader_with`]: ani obraz z dekodera, ani wynik RGBA nie mogą
+/// go przekroczyć. Wymiary i głębia bitowa z nagłówków AV1 (kolor i alfa), zanim dekoder cokolwiek
+/// zarezerwuje – plik deklarujący np. 65 536 × 65 536 px kończy się błędem zamiast próby zajęcia GB.
+#[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
+fn check_avif_size(bytes: &[u8], max_alloc: u64) -> Result<(), String> {
+    let err = |e: &dyn std::fmt::Display| format!("Błąd dekodowania AVIF: {e}");
+    let avif = avif_parse::read_avif(&mut &bytes[..]).map_err(|e| err(&e))?;
+    let color = avif.primary_item_metadata().map_err(|e| err(&e))?;
+    let alpha = avif.alpha_item_metadata().map_err(|e| err(&e))?;
+    for meta in std::iter::once(&color).chain(alpha.as_ref()) {
+        let (w, h) = (meta.max_frame_width.get(), meta.max_frame_height.get());
+        // Obrazy 10/12-bitowe dekoder zwraca jako 16 bit na kanał (RGBA16: 8 B/px); wynik to RGBA8 (4 B/px).
+        let per_pixel = if meta.bit_depth > 8 { 8 } else { 4 };
+        if u64::from(w) * u64::from(h) * per_pixel > max_alloc {
+            return Err(format!("Obraz za duży: {w} × {h} px"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(all(feature = "avif", not(target_arch = "wasm32"))))]
-pub fn decode_avif(_bytes: &[u8]) -> Result<RgbaImage, String> {
+pub fn decode_avif(_bytes: &[u8], _max_alloc: u64) -> Result<RgbaImage, String> {
     Err("AVIF nie jest obsługiwany w tej wersji (np. w przeglądarce)".into())
 }
 
@@ -139,7 +160,7 @@ fn decode_reader_with<R: std::io::BufRead + std::io::Seek>(
 pub fn decode_path(path: &Path) -> Result<RgbaImage, String> {
     if is_avif(&read_head(path)) {
         let bytes = std::fs::read(path).map_err(|e| format!("Nie można otworzyć pliku: {e}"))?;
-        return decode_avif(&bytes);
+        return decode_avif(&bytes, MAX_DECODE_BYTES);
     }
     let reader = ImageReader::open(path)
         .map_err(|e| format!("Nie można otworzyć pliku: {e}"))?
@@ -151,7 +172,7 @@ pub fn decode_path(path: &Path) -> Result<RgbaImage, String> {
 /// Jak [`decode_path`], ale z bajtów w pamięci (przeglądarka, MCP).
 pub fn decode_bytes(bytes: &[u8]) -> Result<RgbaImage, String> {
     if is_avif(bytes) {
-        return decode_avif(bytes);
+        return decode_avif(bytes, MAX_DECODE_BYTES);
     }
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| format!("Nie można odczytać danych: {e}"))?;
     decode_reader(reader)
@@ -161,7 +182,7 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<RgbaImage, String> {
 /// Obrazy, które by go przekroczyły, kończą się błędem zamiast próby rezerwacji pamięci.
 pub fn decode_bytes_limited(bytes: &[u8], max_alloc: u64) -> Result<RgbaImage, String> {
     if is_avif(bytes) {
-        return decode_avif(bytes);
+        return decode_avif(bytes, max_alloc);
     }
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| format!("Nie można odczytać danych: {e}"))?;
     decode_reader_with(reader, Some(max_alloc))
@@ -186,7 +207,7 @@ pub fn probe_path(path: &Path) -> Result<ImageInfo, String> {
     let bytes = std::fs::metadata(path).map(|m| m.len()).map_err(|e| format!("{e}"))?;
     if is_avif(&read_head(path)) {
         let data = std::fs::read(path).map_err(|e| format!("Nie można otworzyć pliku: {e}"))?;
-        let img = decode_avif(&data)?;
+        let img = decode_avif(&data, MAX_DECODE_BYTES)?;
         let has_alpha = alpha_mask(&img).is_some();
         let has_exif = crate::metadata::has_exif(&data);
         return Ok(ImageInfo {
@@ -321,6 +342,22 @@ mod tests {
         assert!(img.get_pixel(8, 24).0[3] > 240 && img.get_pixel(56, 24).0[3] < 15);
         assert!(alpha_mask(&img).is_some());
         assert!(!is_avif(b"\x89PNG\r\n\x1a\n...."));
+    }
+
+    #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
+    #[test]
+    fn avif_limit_pamieci_przed_dekodowaniem() {
+        let data = |n: &str| std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(n)).unwrap();
+        // 64 × 48 px: wynik RGBA8 to 12 288 B; 10 bit – bufor dekodera RGBA16 to 24 576 B.
+        let (bit8, bit10, alpha) = (data("test-8bit.avif"), data("test-10bit.avif"), data("test-alpha.avif"));
+        assert_eq!(decode_bytes_limited(&bit8, 12_288).unwrap().dimensions(), (64, 48));
+        let err = decode_bytes_limited(&bit8, 12_287).unwrap_err();
+        assert!(err.contains("Obraz za duży: 64 × 48 px"), "{err}");
+        assert!(decode_bytes_limited(&bit10, 24_575).unwrap_err().contains("za duży"));
+        assert_eq!(decode_bytes_limited(&bit10, 24_576).unwrap().dimensions(), (64, 48));
+        assert!(decode_bytes_limited(&alpha, 12_287).unwrap_err().contains("za duży"));
+        // Ucięty plik: błąd zamiast paniki.
+        assert!(decode_bytes_limited(&bit8[..bit8.len() / 2], 64 << 20).is_err());
     }
     use super::*;
 
