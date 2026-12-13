@@ -47,23 +47,34 @@ uruchomienie to osobne okno.
 
 Z włączoną opcją Preferencje › **Dodatki przeglądarki** › „Odbieraj zdjęcia z przeglądarki” okno AsOne
 samo odbiera zdjęcia z dodatku – bez mostka `asone-bridge`. Nasłuchuje pod tym samym adresem i z tym
-samym API co mostek, więc dodatek działa bez zmian: w jego Opcjach zostaje adres
-`http://127.0.0.1:47321`, a token kopiuje się z Preferencji („Kopiuj”).
+samym API co mostek (`http://127.0.0.1:47321`). Dodatek łączy się z AsOne przyciskiem „Połącz z AsOne”
+w swoich Opcjach: okno AsOne pyta „Połączyć dodatek z AsOne?”, a po „Zezwól” dodatek dostaje własny
+token. Połączone dodatki są na liście w Preferencjach, każdy z przyciskiem „Usuń”.
 
 | Zgłoszenie | Odpowiedź |
 |---|---|
+| `POST /pair` z `{"browser": "…", "addon": "…", "version": "…"}`, bez tokenu | po „Zezwól”: `{"ok": true, "token": "…", "receiver": "asone", "version": "0.1.x"}` |
 | `GET /health` | `{"ok": true, "asone_found": true, "asone_bin": "odbiornik w AsOne 0.1.x", "receiver": "asone", "version": "0.1.x"}` |
 | `POST /open` z `{"name": "…", "images": [{"filename": "…", "data_base64": "…"}]}` | `{"ok": true, "name": "…", "saved": ["…"], "count": N}` |
 
-Błąd: `{"ok": false, "error": "…"}` z kodem 400, 403, 404, 405, 408, 411, 413, 431, 500 albo 503.
+Błąd: `{"ok": false, "error": "…"}` z kodem 400, 403, 404, 405, 408, 409, 411, 413, 429, 431, 500 albo
+503. Odpowiedzi `/pair` mają też pole `code`: `rejected` (403, „Odrzuć” w oknie), `busy` (409, okno
+pyta już o inny dodatek), `cooldown` (429, przez 30 s po „Odrzuć”), `timeout` (408, bez odpowiedzi
+przez 2 minuty) albo `stopped` (503, odbiór wyłączony). `/pair` czeka na decyzję w oknie – dodatek
+wysyła je ze strony Opcji, bo okienko dodatku zamyka się, gdy AsOne wysuwa się na wierzch.
 
 - Zdjęcia zapisują się w folderze z Preferencji (domyślnie `Pobrane/AsOne`), w podfolderze z nazwy
   produktu, i od razu otwierają się w tym oknie. Nazwa produktu działa jak `--name` (sama nazwa, bez
   zdjęć, zmienia tylko nazwę w oknie).
-- Każde zgłoszenie wymaga nagłówka `X-AsOne-Token`. Token jest w pliku `addons-token` w katalogu danych
-  AsOne (prawa tylko dla właściciela); „Nowy token” w Preferencjach unieważnia stary od razu, także
-  w innym otwartym oknie AsOne – odbiornik sprawdza token z pliku przy każdym zgłoszeniu i jeszcze raz
-  przed zapisem zdjęć.
+- Każde zgłoszenie poza `/pair` wymaga nagłówka `X-AsOne-Token` z tokenem połączonego dodatku. Token
+  działa tylko z `Origin` dodatku, który go dostał. Połączone dodatki to pliki w katalogu `addons`
+  w katalogu danych AsOne (prawa tylko dla właściciela, tylko skrót SHA-256 tokenu). „Usuń” odcina
+  dodatek od razu, także w innym otwartym oknie AsOne – odbiornik sprawdza listę przy każdym zgłoszeniu
+  i jeszcze raz przed zapisem zdjęć. Token wklejony ręcznie w AsOne 0.1.37 (plik `addons-token`) działa
+  dalej i jest na liście jako „Token wklejony ręcznie”.
+- Parowanie: najwyżej jedno pytanie naraz, przerwa po „Odrzuć”, a zamknięcie Opcji dodatku (zerwane
+  połączenie) zamyka pytanie w oknie. Okno pokazuje przeglądarkę i wersję podane przez dodatek oraz
+  identyfikator dodatku z nagłówka `Origin`.
 - `Host` musi być `127.0.0.1:47321` albo `localhost:47321`. `POST` i `OPTIONS` tylko z nagłówkiem
   `Origin: chrome-extension://…`; `GET` także bez `Origin` (worker dodatku go nie wysyła), ale nie ze
   strony WWW.

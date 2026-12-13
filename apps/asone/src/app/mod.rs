@@ -200,6 +200,9 @@ pub struct AsOneApp {
     /// Odbiornik dodatku przeglądarki (gdy włączony w Preferencjach).
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     addons: crate::addons::ReceiverState,
+    /// Pytanie dodatku o połączenie, dla którego okno już wysunięto na wierzch.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pair_shown: Option<u64>,
     report: Option<ExportReport>,
     ai_download: Option<AiDownload>,
     dialogs: Dialogs,
@@ -373,6 +376,8 @@ impl AsOneApp {
             instance: crate::instance::InstanceState::default(),
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             addons: crate::addons::ReceiverState::default(),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            pair_shown: None,
             report: None,
             ai_download: None,
             dialogs: Dialogs::default(),
@@ -506,7 +511,68 @@ impl AsOneApp {
         }
     }
 
-    /// Stan odbiornika dla Preferencji – tylko przy otwartej sekcji (token powstaje dopiero wtedy).
+    /// „Połącz z AsOne” w dodatku: okno wysuwa się na wierzch i pyta o zgodę.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    fn pair_dialog(&mut self, ctx: &egui::Context) {
+        let Some(request) = self.addons.pending_pair() else {
+            self.pair_shown = None;
+            return;
+        };
+        if self.pair_shown != Some(request.id) {
+            self.pair_shown = Some(request.id);
+            bring_to_front(ctx);
+        }
+        let pal = theme::p();
+        let mut answer = None;
+        egui::Window::new(t!("Połączyć dodatek z AsOne?"))
+            .id(egui::Id::new("asone_addon_pair"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(440.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(t!("Dodatek przeglądarki chce wysyłać zdjęcia i nazwy produktów do tego okna AsOne."));
+                ui.add_space(6.0);
+                egui::Grid::new("addon_pair_grid").num_columns(2).spacing(egui::vec2(10.0, 4.0)).show(ui, |ui| {
+                    let dash = |s: &str| if s.is_empty() { "—".to_string() } else { s.to_string() };
+                    ui.colored_label(pal.text_dim, t!("Przeglądarka:"));
+                    ui.label(dash(&request.browser));
+                    ui.end_row();
+                    ui.colored_label(pal.text_dim, t!("Dodatek:"));
+                    ui.label(dash(format!("{} {}", request.addon, request.version).trim()));
+                    ui.end_row();
+                    ui.colored_label(pal.text_dim, t!("Identyfikator:"));
+                    ui.monospace(crate::prefs::extension_id(&request.origin));
+                    ui.end_row();
+                });
+                if request.replaces {
+                    ui.add_space(4.0);
+                    ui.colored_label(pal.warning, t!("Ten dodatek jest już połączony – nowe połączenie zastąpi poprzednie."));
+                }
+                ui.add_space(6.0);
+                ui.colored_label(
+                    pal.text_dim,
+                    egui::RichText::new(t!("Zezwól tylko wtedy, gdy przed chwilą kliknięto „Połącz z AsOne” w Opcjach dodatku.")).small(),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(t!("Zezwól")).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button(t!("Odrzuć")).clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        if let Some(allow) = answer {
+            self.addons.answer_pair(request.id, allow);
+        }
+    }
+
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    fn pair_dialog(&mut self, _ctx: &egui::Context) {}
+
+    /// Stan odbiornika dla Preferencji – tylko przy otwartej sekcji.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     fn addons_view(&mut self) -> Option<crate::prefs::AddonsView> {
         if !self.prefs.open || self.prefs.section != crate::settings::PrefsSection::Addons {
@@ -515,7 +581,7 @@ impl AsOneApp {
         Some(crate::prefs::AddonsView {
             enabled: self.settings.addons_receive,
             status: self.addons.status().clone(),
-            token: self.addons.token(),
+            paired: self.addons.paired(),
             default_folder: self.addons.default_folder().display().to_string(),
         })
     }
@@ -1342,6 +1408,7 @@ impl AsOneApp {
         }
         self.report_window(&ctx);
         self.dialogs_ui(&ctx);
+        self.pair_dialog(&ctx);
         let view = self.ai_download.as_ref().map(|d| DownloadView { model: d.model, done: d.done, total: d.total });
         let addons = self.addons_view();
         let prefs = self.prefs.show(&ctx, view.as_ref(), self.auto_paste_paused_session, addons.as_ref());
@@ -1378,10 +1445,10 @@ impl AsOneApp {
         }
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         {
-            if prefs.new_addons_token
-                && let Err(e) = self.addons.regenerate_token()
+            if let Some(id) = prefs.remove_addon
+                && let Err(e) = self.addons.remove_paired(&id)
             {
-                self.toast(t!("Nie udało się zapisać tokenu: {e}", e = e), true);
+                self.toast(t!("Nie udało się usunąć dodatku: {e}", e = e), true);
             }
             if prefs.pick_addons_folder {
                 let typed = self.prefs.draft_addons_folder().trim();

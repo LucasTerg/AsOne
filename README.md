@@ -160,7 +160,7 @@ na całą szerokość ekranu. Zdjęcia można też wysłać z innej aplikacji: *
 (Galeria, przeglądarka, komunikator); tekst zaznaczony na stronie i udostępniony tak samo trafia do
 pola nazwy. Na komputerze zdjęcia i nazwę produktu ze strony przysyła dodatek AsOne do przeglądarki
 (Chrome, Brave, Chromium): Ustawienia › Preferencje › **Dodatki przeglądarki** – „Odbieraj zdjęcia
-z przeglądarki” i token do wklejenia w Opcjach dodatku.
+z przeglądarki”, a w Opcjach dodatku „Połącz z AsOne” (AsOne zapyta o zgodę).
 
 **Narzędzia AI** (panel narzędzi, zakładki – każde narzędzie można wyłączyć w Preferencjach, wtedy
 znika z panelu i z menu zdjęcia):
