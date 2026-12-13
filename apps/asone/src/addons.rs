@@ -25,7 +25,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -56,8 +56,10 @@ const RETRY_BIND: Duration = Duration::from_secs(5);
 struct Config {
     token_file: PathBuf,
     folder: PathBuf,
-    /// Nasłuch zatrzymany (opcja wyłączona albo okno się zamyka).
-    stopped: bool,
+    /// Nasłuch zatrzymany (opcja wyłączona albo okno się zamyka). Zgłoszenie trzyma blokadę do odczytu przez
+    /// cały zapis i przekazanie do okna, a zatrzymanie czeka na blokadę do zapisu – po wyłączeniu nic już się
+    /// nie zapisze.
+    stopped: Arc<RwLock<bool>>,
 }
 
 type Shared = Arc<Mutex<Config>>;
@@ -129,7 +131,7 @@ impl ReceiverState {
                 Err(None) => return Ok(None),
                 Err(Some(e)) => return Err(e),
             };
-            let config = Arc::new(Mutex::new(Config { token_file, folder, stopped: false }));
+            let config = Arc::new(Mutex::new(Config { token_file, folder, stopped: Arc::new(RwLock::new(false)) }));
             Server::start(listener, config, self.tx.clone(), ctx.clone()).map(Some)
         });
         match started {
@@ -258,7 +260,9 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        lock(&self.config).stopped = true;
+        // Czeka na zgłoszenia w trakcie zapisu; następne nie zapiszą już niczego.
+        let stopped = lock(&self.config).stopped.clone();
+        *stopped.write().unwrap_or_else(PoisonError::into_inner) = true;
         self.stop.store(true, Ordering::Relaxed);
         // Budzi `accept`, żeby wątek zauważył zatrzymanie i zwolnił port.
         let _ = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)), Duration::from_millis(200));
@@ -607,11 +611,13 @@ fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Se
     drop(images);
 
     // Odbiór wyłączony albo „Nowy token” w trakcie odbioru treści – zgłoszenie nie zapisuje już niczego.
-    let (folder, stopped) = {
+    // Blokada trwa do przekazania zgłoszenia do okna, więc wyłączenie nie wypadnie w połowie zapisu.
+    let (folder, gate) = {
         let config = lock(config);
-        (config.folder.clone(), config.stopped)
+        (config.folder.clone(), config.stopped.clone())
     };
-    if stopped {
+    let stopped = gate.read().unwrap_or_else(PoisonError::into_inner);
+    if *stopped {
         return Reply::error(503, origin, "Odbiór zdjęć w AsOne został wyłączony");
     }
     if !token_valid(Some(token), config) {
@@ -631,6 +637,7 @@ fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Se
         remove_quietly(&saved);
         return Reply::error(503, origin, "AsOne się zamyka – spróbuj ponownie");
     }
+    drop(stopped);
     ctx.request_repaint();
     let saved_text: Vec<String> = saved.iter().map(|p| p.display().to_string()).collect();
     Reply::json(200, origin, json!({ "ok": true, "name": (!name.is_empty()).then_some(name), "saved": saved_text, "count": saved.len() }))
@@ -1043,16 +1050,10 @@ mod tests {
         let (status, _) = get(port, &format!("127.0.0.1:{port}"), &fresh, None);
         assert_eq!(status, 200);
 
-        // Wyłączenie zwalnia port, a zgłoszenie jeszcze w toku nie zapisuje już niczego.
-        let config = state.server.as_ref().unwrap().config.clone();
+        // Wyłączenie zwalnia port.
         state.sync(false, "", &egui::Context::default());
         assert_eq!(state.status(), &ReceiverStatus::Off);
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
-        let body = json!({ "name": "Po wyłączeniu", "images": [{ "data_base64": b64(PNG) }] }).to_string();
-        let reply = open(body.as_bytes(), &fresh, Some(EXT), &config, &state.tx, &egui::Context::default());
-        assert_eq!(reply.status, 503, "{}", reply.body);
-        assert_eq!(state.try_recv(), None);
-        assert!(!dir.join("zdjecia").join("Po-wyłączeniu").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1165,6 +1166,35 @@ mod tests {
         assert!(reply.body["error"].as_str().unwrap().contains("w trakcie"), "{}", reply.body);
         assert_eq!(state.try_recv(), None);
         assert!(!dir.join("zdjecia").join("x").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Wyłączenie odbioru czeka na zgłoszenie w trakcie zapisu; potem żadne zgłoszenie nic już nie zapisze.
+    #[test]
+    fn wylaczenie_czeka_na_zapis_w_toku() {
+        let dir = temp_dir("wylaczenie");
+        let (state, _port, token) = receiver(&dir);
+        let config = state.server.as_ref().unwrap().config.clone();
+        let gate = lock(&config).stopped.clone();
+        let saving = gate.read().unwrap(); // zgłoszenie w trakcie zapisu
+        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+        let stopper = std::thread::spawn(move || {
+            let mut state = state;
+            state.sync(false, "", &egui::Context::default());
+            done_tx.send(()).unwrap();
+            state
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(300)).is_err(), "wyłączenie czeka na zapis w toku");
+        drop(saving);
+        done_rx.recv_timeout(Duration::from_secs(5)).expect("wyłączenie po zakończeniu zapisu");
+        let mut state = stopper.join().unwrap();
+        assert_eq!(state.status(), &ReceiverStatus::Off);
+
+        let body = json!({ "name": "Po wyłączeniu", "images": [{ "data_base64": b64(PNG) }] }).to_string();
+        let reply = open(body.as_bytes(), &token, Some(EXT), &config, &state.tx, &egui::Context::default());
+        assert_eq!(reply.status, 503, "{}", reply.body);
+        assert_eq!(state.try_recv(), None);
+        assert!(!dir.join("zdjecia").join("Po-wyłączeniu").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
