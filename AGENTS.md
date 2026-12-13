@@ -38,7 +38,8 @@ sprawdzenie aktualizacji z wyłącznikiem w Preferencjach).
 
 Nasłuch na porcie (jedno okno programu, odbiornik dodatku przeglądarki) tylko na `127.0.0.1`,
 z opcją w Preferencjach domyślnie wyłączoną, z losowym tokenem w pliku dostępnym tylko dla
-właściciela i z limitami rozmiaru oraz czasu – nigdy na innych adresach.
+właściciela (dodatek przeglądarki dostaje własny token dopiero po zgodzie użytkownika w oknie AsOne)
+i z limitami rozmiaru oraz czasu – nigdy na innych adresach.
 
 ## Pull requesty
 

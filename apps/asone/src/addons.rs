@@ -1,16 +1,22 @@
 //! Odbiornik dodatku przeglądarki (desktop, Preferencje › Dodatki przeglądarki).
 //!
 //! Z włączoną opcją okno AsOne nasłuchuje na `127.0.0.1:47321` – pod tym samym adresem i z tym samym API
-//! co mostek `asone-bridge` z repozytorium dodatków (`GET /health`, `POST /open`), więc dodatek działa
-//! bez zmian: wystarczy wkleić mu token z Preferencji. Zdjęcia zapisują się w folderze z Preferencji
-//! (podfolder z nazwy produktu) i od razu otwierają w tym oknie.
+//! co mostek `asone-bridge` z repozytorium dodatków (`GET /health`, `POST /open`). Dodatek łączy się
+//! z AsOne przez `POST /pair` („Połącz z AsOne” w Opcjach dodatku): okno pyta „Zezwolić?”, a po zgodzie
+//! dodatek dostaje własny token. Zdjęcia zapisują się w folderze z Preferencji (podfolder z nazwy
+//! produktu) i od razu otwierają w tym oknie.
 //!
-//! Zabezpieczenia jak w mostku, a do tego nagłówek `Host`:
+//! Zabezpieczenia jak w mostku, a do tego nagłówek `Host` i osobny token każdego dodatku:
 //! - nasłuch tylko na 127.0.0.1 i tylko z włączoną opcją (domyślnie wyłączona); po wyłączeniu nic już nie
 //!   trafia do okna, a zgłoszenie jeszcze w toku usuwa zapisane pliki;
-//! - token `X-AsOne-Token` porównywany w stałym czasie; plik `addons-token` w katalogu danych AsOne,
-//!   z prawami tylko dla właściciela, to jedyne źródło tokenu – nasłuch czyta go przy każdym zgłoszeniu
-//!   (i jeszcze raz przed zapisem), więc „Nowy token” z dowolnego okna działa od razu;
+//! - token `X-AsOne-Token` porównywany w stałym czasie, ważny tylko z `Origin` dodatku, który go dostał.
+//!   Połączone dodatki to pliki w katalogu `addons` w katalogu danych AsOne (prawa tylko dla właściciela,
+//!   tylko skrót SHA-256 tokenu). Nasłuch czyta je przy każdym zgłoszeniu (i jeszcze raz przed zapisem),
+//!   więc „Usuń” z dowolnego okna odcina dodatek od razu. Token wklejony ręcznie w wersji 0.1.37 (plik
+//!   `addons-token`) działa dalej i jest na liście jako osobna pozycja;
+//! - parowanie to jedyne wejście bez tokenu: tylko z `Origin` dodatku, najwyżej jedno pytanie naraz, po
+//!   „Odrzuć” przerwa [`PAIR_COOLDOWN`], bez odpowiedzi w [`PAIR_TIMEOUT`] – odmowa; zamknięcie Opcji
+//!   dodatku (zerwane połączenie) zamyka pytanie w oknie;
 //! - `Host` tylko `127.0.0.1:47321` albo `localhost:47321` – strona WWW nie dotrze tu przez własną domenę
 //!   (DNS rebinding);
 //! - `Origin`: POST i OPTIONS tylko z `chrome-extension://…`; GET także bez nagłówka (worker dodatku go
@@ -29,22 +35,31 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use crossbeam_channel::{Receiver, Sender};
-use serde::Deserialize;
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::LaunchArgs;
-use crate::prefs::ReceiverStatus;
+use crate::prefs::{PairRequest, PairedAddon, ReceiverStatus};
 
 /// Port mostka `asone-bridge` – ten sam, więc dodatek nie wymaga zmiany adresu.
 pub const PORT: u16 = 47321;
-const TOKEN_FILE: &str = "addons-token";
+/// Token wklejony ręcznie (wersja 0.1.37) – działa dalej, dopóki nie zostanie usunięty z listy.
+const LEGACY_TOKEN_FILE: &str = "addons-token";
+const LEGACY_ID: &str = "reczny";
+/// Katalog połączonych dodatków: `<id>.json` (wpis) i `<id>.used` (ostatnie zgłoszenie).
+const PAIRED_DIR: &str = "addons";
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
 const MAX_BODY: usize = 128 * 1024 * 1024;
+const MAX_PAIR_BODY: usize = 4 * 1024;
 const MAX_IMAGES: usize = 100;
 const MAX_CONNECTIONS: usize = 4;
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// Tyle czasu okno czeka na „Zezwól” albo „Odrzuć”.
+const PAIR_TIMEOUT: Duration = Duration::from_secs(120);
+/// Przerwa po „Odrzuć” – strona z innym dodatkiem nie zasypie użytkownika pytaniami.
+const PAIR_COOLDOWN: Duration = Duration::from_secs(30);
 /// Odpowiedź przed odczytem treści (np. zły token): tyle czasu i bajtów odbiornik jeszcze czyta, żeby
 /// przeglądarka dostała odpowiedź, a nie zerwane połączenie.
 const DRAIN_TIME: Duration = Duration::from_secs(2);
@@ -52,13 +67,24 @@ const DRAIN_BYTES: u64 = 16 * 1024 * 1024;
 /// Jak często próbować zająć port, gdy jest zajęty (np. przez mostek albo drugie okno AsOne).
 const RETRY_BIND: Duration = Duration::from_secs(5);
 
-/// Plik tokenu i folder zapisu – zmiana w Preferencjach działa bez ponownego uruchamiania nasłuchu.
+/// Pytanie o połączenie czekające na decyzję w oknie.
+struct Pending {
+    request: PairRequest,
+    answer: Sender<bool>,
+}
+
+/// Połączone dodatki, folder zapisu i pytanie o połączenie – zmiana w Preferencjach działa bez ponownego
+/// uruchamiania nasłuchu.
 struct Config {
-    token_file: PathBuf,
+    store: Store,
     folder: PathBuf,
     /// Nasłuch zatrzymany (opcja wyłączona albo okno się zamyka). Zgłoszenie sprawdza to pod blokadą
     /// konfiguracji w chwili przekazania do okna – po wyłączeniu nic już do okna nie trafi.
     stopped: bool,
+    pairing: Option<Pending>,
+    /// Po „Odrzuć”: do tej chwili kolejne pytania są odrzucane bez pokazywania.
+    cooldown_until: Option<Instant>,
+    pair_timeout: Duration,
 }
 
 type Shared = Arc<Mutex<Config>>;
@@ -74,26 +100,38 @@ pub struct ReceiverState {
     rx: Receiver<LaunchArgs>,
     status: ReceiverStatus,
     port: u16,
-    token_file: Option<PathBuf>,
+    store: Option<Store>,
     /// Ustawienie folderu i wyliczona ścieżka (folder domyślny czyta ustawienia pulpitu z dysku).
     folder: Option<(String, PathBuf)>,
     default_folder: Option<PathBuf>,
     last_attempt: Option<Instant>,
+    pair_timeout: Duration,
 }
 
 impl Default for ReceiverState {
     fn default() -> Self {
-        Self::with(PORT, eframe::storage_dir("asone").map(|dir| dir.join(TOKEN_FILE)))
+        Self::with(PORT, eframe::storage_dir("asone").map(Store::new))
     }
 }
 
 impl ReceiverState {
-    /// Odbiornik na podanym porcie z plikiem tokenu (testy: port 0 i katalog tymczasowy).
-    fn with(port: u16, token_file: Option<PathBuf>) -> Self {
+    /// Odbiornik na podanym porcie z katalogiem danych (testy: port 0 i katalog tymczasowy).
+    fn with(port: u16, store: Option<Store>) -> Self {
         // Kolejka zostaje po zatrzymaniu nasłuchu – zgłoszenie przyjęte tuż przed wyłączeniem
         // opcji i tak trafi do okna.
         let (tx, rx) = crossbeam_channel::unbounded();
-        Self { server: None, tx, rx, status: ReceiverStatus::Off, port, token_file, folder: None, default_folder: None, last_attempt: None }
+        Self {
+            server: None,
+            tx,
+            rx,
+            status: ReceiverStatus::Off,
+            port,
+            store,
+            folder: None,
+            default_folder: None,
+            last_attempt: None,
+            pair_timeout: PAIR_TIMEOUT,
+        }
     }
 
     /// Uruchamia albo zatrzymuje nasłuch według Preferencji. Zajęty port – kolejna próba co [`RETRY_BIND`].
@@ -120,9 +158,7 @@ impl ReceiverState {
             }
         }
         self.last_attempt = Some(Instant::now());
-        // Token musi istnieć, zanim nasłuch ruszy (nasłuch czyta go z pliku przy każdym zgłoszeniu).
-        let started = self.token().and_then(|_| {
-            let token_file = self.token_path()?;
+        let started = self.store().and_then(|store| {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, self.port))
                 .map_err(|e| if e.kind() == std::io::ErrorKind::AddrInUse { None } else { Some(e.to_string()) });
             let listener = match listener {
@@ -130,8 +166,8 @@ impl ReceiverState {
                 Err(None) => return Ok(None),
                 Err(Some(e)) => return Err(e),
             };
-            let config = Arc::new(Mutex::new(Config { token_file, folder, stopped: false }));
-            Server::start(listener, config, self.tx.clone(), ctx.clone()).map(Some)
+            let config = Config { store, folder, stopped: false, pairing: None, cooldown_until: None, pair_timeout: self.pair_timeout };
+            Server::start(listener, Arc::new(Mutex::new(config)), self.tx.clone(), ctx.clone()).map(Some)
         });
         match started {
             Ok(Some(server)) => {
@@ -158,26 +194,39 @@ impl ReceiverState {
         self.rx.try_recv().ok()
     }
 
-    /// Token dodatku z pliku – bez kopii w pamięci, więc „Nowy token” z innego okna widać od razu. Brak
-    /// pliku: nowy token, zapisany z prawami tylko dla właściciela.
-    pub fn token(&self) -> Result<String, String> {
-        let path = self.token_path()?;
-        if let Some(token) = read_token(&path) {
-            return Ok(token);
+    /// Dodatek, który czeka na „Zezwól” albo „Odrzuć”.
+    pub fn pending_pair(&self) -> Option<PairRequest> {
+        let server = self.server.as_ref()?;
+        lock(&server.config).pairing.as_ref().map(|p| p.request.clone())
+    }
+
+    /// Decyzja z okna. Pytanie mogło już wygasnąć (czas, zamknięte Opcje dodatku) – wtedy nic się nie dzieje.
+    pub fn answer_pair(&self, id: u64, allow: bool) {
+        let Some(server) = &self.server else { return };
+        let mut config = lock(&server.config);
+        if config.pairing.as_ref().is_some_and(|p| p.request.id == id) {
+            let pending = config.pairing.take().expect("sprawdzone wyżej");
+            if !allow {
+                config.cooldown_until = Some(Instant::now() + PAIR_COOLDOWN);
+            }
+            // Wysłane pod blokadą: zgłoszenie, które nie znajdzie już pytania, odczyta decyzję z kanału.
+            let _ = pending.answer.send(allow);
         }
-        let token = generate_token()?;
-        write_token(&path, &token)?;
-        // Drugie okno mogło w tej samej chwili zapisać swój – obowiązuje ten z pliku.
-        Ok(read_token(&path).unwrap_or(token))
     }
 
-    /// „Nowy token”: stary przestaje działać od razu – w nasłuchu tego i każdego innego okna.
-    pub fn regenerate_token(&self) -> Result<(), String> {
-        write_token(&self.token_path()?, &generate_token()?)
+    /// Połączone dodatki – z dysku przy każdym wywołaniu (kilka małych plików), więc zmiany z innego okna
+    /// też widać.
+    pub fn paired(&self) -> Result<Vec<PairedAddon>, String> {
+        Ok(self.store()?.list())
     }
 
-    fn token_path(&self) -> Result<PathBuf, String> {
-        self.token_file.clone().ok_or_else(|| t!("brak katalogu danych").to_string())
+    /// „Usuń”: token tego dodatku przestaje działać od razu – w nasłuchu tego i każdego innego okna.
+    pub fn remove_paired(&self, id: &str) -> Result<(), String> {
+        self.store()?.remove(id)
+    }
+
+    fn store(&self) -> Result<Store, String> {
+        self.store.clone().ok_or_else(|| t!("brak katalogu danych").to_string())
     }
 
     /// Folder, gdy w Preferencjach pole jest puste: `Pobrane/AsOne`.
@@ -260,7 +309,12 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         // Krótka blokada, bez czekania na dysk: zgłoszenia w trakcie zapisu same usuną swoje pliki.
-        lock(&self.config).stopped = true;
+        // Pytanie o połączenie znika z okna, a czekające zgłoszenie dostaje odmowę.
+        {
+            let mut config = lock(&self.config);
+            config.stopped = true;
+            config.pairing = None;
+        }
         self.stop.store(true, Ordering::Relaxed);
         // Budzi `accept`, żeby wątek zauważył zatrzymanie i zwolnił port.
         let _ = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)), Duration::from_millis(200));
@@ -304,6 +358,11 @@ impl Reply {
     fn error(status: u16, origin: Option<&str>, error: impl Into<String>) -> Self {
         Self::json(status, origin, json!({ "ok": false, "error": error.into() }))
     }
+
+    /// Błąd z kodem dla dodatku (parowanie: `rejected`, `busy`, `cooldown`, `timeout`, `stopped`).
+    fn coded(status: u16, origin: Option<&str>, code: &str, error: impl Into<String>) -> Self {
+        Self::json(status, origin, json!({ "ok": false, "code": code, "error": error.into() }))
+    }
 }
 
 fn is_extension_origin(origin: &str) -> bool {
@@ -319,8 +378,10 @@ fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
+        409 => "Conflict",
         411 => "Length Required",
         413 => "Content Too Large",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         _ => "Service Unavailable",
@@ -447,12 +508,13 @@ fn same_token(given: &str, expected: &str) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Token z nagłówka wobec aktualnego tokenu z pliku (brak pliku – odmowa).
-fn token_valid(given: Option<&str>, config: &Shared) -> bool {
-    let Some(given) = given else { return false };
-    let path = lock(config).token_file.clone();
-    read_token(&path).is_some_and(|expected| same_token(given, &expected))
+/// Id połączonego dodatku z tym tokenem – z listy na dysku w chwili zgłoszenia.
+fn authorize(token: Option<&str>, origin: Option<&str>, config: &Shared) -> Option<String> {
+    let store = lock(config).store.clone();
+    store.authorize(token?, origin)
 }
+
+const TOKEN_ERROR: &str = "Brak lub nieprawidłowy token X-AsOne-Token – połącz dodatek z AsOne w jego Opcjach";
 
 #[allow(clippy::too_many_arguments)]
 fn route(
@@ -473,14 +535,13 @@ fn route(
         return Reply::error(403, None, "Niedozwolony nagłówek Host");
     }
     let from_extension = origin.is_some_and(is_extension_origin);
-    let token_ok = token_valid(token, config);
     match head.method.as_str() {
         "OPTIONS" if from_extension => Reply { status: 204, allow_origin: origin.map(str::to_string), body: Value::Null, preflight: true },
         // Worker dodatku nie dodaje `Origin` do GET (test połączenia w Opcjach) – brak nagłówka jest więc
         // dozwolony, a dostęp i tak wymaga tokenu. Strona WWW (Origin http(s)://…) dostaje 403.
         "GET" if origin.is_none() || from_extension => {
-            if !token_ok {
-                return Reply::error(403, origin, "Brak lub nieprawidłowy token X-AsOne-Token");
+            if authorize(token, origin, config).is_none() {
+                return Reply::error(403, origin, TOKEN_ERROR);
             }
             if head.path != "/health" {
                 return Reply::error(404, origin, "Nieznany endpoint");
@@ -492,14 +553,22 @@ fn route(
                 json!({ "ok": true, "asone_found": true, "asone_bin": format!("odbiornik w AsOne {version}"), "receiver": "asone", "version": version }),
             )
         }
+        // Parowanie – jedyne zgłoszenie bez tokenu; i tak tylko z adresu dodatku.
+        "POST" if from_extension && head.path == "/pair" => match read_body(head, reader, stream, origin, MAX_PAIR_BODY) {
+            Ok(body) => {
+                *body_read = true;
+                pair(&body, origin.unwrap_or_default(), stream, config, ctx)
+            }
+            Err(reply) => reply,
+        },
         "POST" if from_extension => {
-            if !token_ok {
-                return Reply::error(403, origin, "Brak lub nieprawidłowy token X-AsOne-Token");
+            if authorize(token, origin, config).is_none() {
+                return Reply::error(403, origin, TOKEN_ERROR);
             }
             if head.path != "/open" {
                 return Reply::error(404, origin, "Nieznany endpoint");
             }
-            match read_body(head, reader, stream, origin) {
+            match read_body(head, reader, stream, origin, MAX_BODY) {
                 Ok(body) => {
                     *body_read = true;
                     open(&body, token.unwrap_or_default(), origin, config, tx, ctx)
@@ -512,7 +581,13 @@ fn route(
     }
 }
 
-fn read_body(head: &Head, reader: &mut BufReader<&TcpStream>, stream: &TcpStream, origin: Option<&str>) -> Result<Vec<u8>, Reply> {
+fn read_body(
+    head: &Head,
+    reader: &mut BufReader<&TcpStream>,
+    stream: &TcpStream,
+    origin: Option<&str>,
+    max: usize,
+) -> Result<Vec<u8>, Reply> {
     let length = match (head.single("content-length"), head.single("transfer-encoding")) {
         (Ok(Some(length)), Ok(None)) => length,
         (Ok(_), _) => return Err(Reply::error(411, origin, "Wymagany nagłówek Content-Length")),
@@ -522,8 +597,8 @@ fn read_body(head: &Head, reader: &mut BufReader<&TcpStream>, stream: &TcpStream
         return Err(Reply::error(400, origin, "Nieprawidłowy Content-Length"));
     }
     let length = length.parse::<usize>().unwrap_or(usize::MAX);
-    if length > MAX_BODY {
-        return Err(Reply::error(413, origin, "Przekroczono limit rozmiaru żądania (128 MiB)"));
+    if length > max {
+        return Err(Reply::error(413, origin, format!("Przekroczono limit rozmiaru żądania ({} KiB)", max / 1024)));
     }
     read_exact_until(reader, stream, length, Instant::now() + IO_TIMEOUT).ok_or_else(|| Reply::error(400, origin, "Niepełna treść żądania"))
 }
@@ -608,8 +683,7 @@ fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Se
     }
     drop(images);
 
-    // Odbiór wyłączony albo „Nowy token” w trakcie odbioru treści – zgłoszenie nie zapisuje już niczego.
-    const STOPPED: &str = "Odbiór zdjęć w AsOne został wyłączony";
+    // Odbiór wyłączony albo dodatek usunięty w trakcie odbioru treści – zgłoszenie nie zapisuje już niczego.
     let (folder, stopped) = {
         let config = lock(config);
         (config.folder.clone(), config.stopped)
@@ -617,9 +691,9 @@ fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Se
     if stopped {
         return Reply::error(503, origin, STOPPED);
     }
-    if !token_valid(Some(token), config) {
-        return Reply::error(403, origin, "Token zmieniono w trakcie zgłoszenia – wyślij ponownie z nowym tokenem");
-    }
+    let Some(id) = authorize(Some(token), origin, config) else {
+        return Reply::error(403, origin, "Dodatek usunięto w AsOne w trakcie zgłoszenia – połącz go ponownie w jego Opcjach");
+    };
     let saved = if decoded.is_empty() {
         Vec::new()
     } else {
@@ -644,8 +718,116 @@ fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Se
         return Reply::error(503, origin, error);
     }
     ctx.request_repaint();
+    lock(config).store.clone().touch(&id);
     let saved_text: Vec<String> = saved.iter().map(|p| p.display().to_string()).collect();
     Reply::json(200, origin, json!({ "ok": true, "name": (!name.is_empty()).then_some(name), "saved": saved_text, "count": saved.len() }))
+}
+
+const STOPPED: &str = "Odbiór zdjęć w AsOne został wyłączony";
+
+// --- POST /pair -----------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct PairIn {
+    #[serde(default)]
+    browser: Option<Value>,
+    #[serde(default)]
+    addon: Option<Value>,
+    #[serde(default)]
+    version: Option<Value>,
+}
+
+/// „Połącz z AsOne”: pytanie w oknie i czekanie na decyzję. Zgoda – nowy token tylko dla tego dodatku.
+fn pair(body: &[u8], origin: &str, stream: &TcpStream, config: &Shared, ctx: &egui::Context) -> Reply {
+    let reply_origin = Some(origin);
+    let input: PairIn = match serde_json::from_slice(body) {
+        Ok(input) => input,
+        Err(e) => return Reply::error(400, reply_origin, format!("Nieprawidłowy JSON: {e}")),
+    };
+    let text = |value: &Option<Value>, max: usize| value.as_ref().and_then(Value::as_str).map(|s| clean_label(s, max)).unwrap_or_default();
+    let store = lock(config).store.clone();
+    let mut request = PairRequest {
+        id: 0,
+        browser: text(&input.browser, 40),
+        addon: text(&input.addon, 60),
+        version: text(&input.version, 20),
+        origin: origin.to_string(),
+        replaces: store.entries().iter().any(|(_, entry)| entry.origin == origin),
+    };
+    let (answer_tx, answer_rx) = crossbeam_channel::bounded(1);
+    let timeout = {
+        let mut config = lock(config);
+        if config.stopped {
+            return Reply::coded(503, reply_origin, "stopped", STOPPED);
+        }
+        if config.cooldown_until.is_some_and(|until| Instant::now() < until) {
+            return Reply::coded(429, reply_origin, "cooldown", "Połączenie odrzucono przed chwilą w AsOne – spróbuj za pół minuty");
+        }
+        if config.pairing.is_some() {
+            return Reply::coded(409, reply_origin, "busy", "AsOne pyta już o inne połączenie – odpowiedz najpierw w oknie AsOne");
+        }
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        request.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        config.pairing = Some(Pending { request: request.clone(), answer: answer_tx });
+        config.pair_timeout
+    };
+    ctx.request_repaint();
+    let deadline = Instant::now() + timeout;
+    let allowed = loop {
+        match answer_rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(allow) => break Some(allow),
+            // Pytanie usunięte przy wyłączeniu odbioru.
+            Err(RecvTimeoutError::Disconnected) => break None,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        if client_gone(stream) || Instant::now() >= deadline {
+            let mut guard = lock(config);
+            if guard.pairing.as_ref().is_some_and(|p| p.request.id == request.id) {
+                guard.pairing = None;
+                drop(guard);
+                ctx.request_repaint();
+                break None;
+            }
+            drop(guard);
+            // Okno zdążyło odpowiedzieć – decyzja jest już w kanale.
+            break answer_rx.try_recv().ok();
+        }
+    };
+    match allowed {
+        Some(true) => match store.add(&request) {
+            Ok(token) => {
+                ctx.request_repaint();
+                let version = env!("CARGO_PKG_VERSION");
+                Reply::json(200, reply_origin, json!({ "ok": true, "token": token, "receiver": "asone", "version": version }))
+            }
+            Err(e) => Reply::error(500, reply_origin, format!("Nie udało się zapisać połączenia: {e}")),
+        },
+        Some(false) => Reply::coded(403, reply_origin, "rejected", "Połączenie odrzucone w AsOne"),
+        None if lock(config).stopped => Reply::coded(503, reply_origin, "stopped", STOPPED),
+        None => Reply::coded(408, reply_origin, "timeout", "Brak odpowiedzi w AsOne – kliknij „Połącz z AsOne” jeszcze raz"),
+    }
+}
+
+/// Klient zamknął połączenie (np. zamknięte Opcje dodatku) – sprawdzenie bez czekania.
+fn client_gone(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut byte = [0u8; 1];
+    let gone = match stream.peek(&mut byte) {
+        Ok(n) => n == 0,
+        Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted),
+    };
+    let _ = stream.set_nonblocking(false);
+    gone
+}
+
+/// Tekst od dodatku do pokazania w oknie: bez znaków sterujących i zmiany kierunku pisma, do `max` znaków.
+fn clean_label(raw: &str, max: usize) -> String {
+    let hidden =
+        |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
+    let text: String = raw.chars().map(|c| if hidden(c) { ' ' } else { c }).collect();
+    normalize_name(&text).chars().take(max).collect()
 }
 
 fn normalize_name(raw: &str) -> String {
@@ -819,7 +1001,158 @@ fn remove_quietly(paths: &[PathBuf]) {
     }
 }
 
-// --- Token i folder domyślny -----------------------------------------------------------------------
+// --- Połączone dodatki i folder domyślny --------------------------------------------------------------
+
+/// Połączone dodatki w katalogu danych AsOne – jedyne źródło tokenów (bez kopii w pamięci), więc zmiana
+/// z innego okna działa od razu.
+#[derive(Clone)]
+struct Store {
+    dir: PathBuf,
+}
+
+/// Wpis połączonego dodatku: `addons/<id>.json`. Sam token zna tylko dodatek – tu jest jego skrót.
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    token_sha256: String,
+    origin: String,
+    #[serde(default)]
+    browser: String,
+    #[serde(default)]
+    addon: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    added: u64,
+}
+
+impl Store {
+    fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn paired_dir(&self) -> PathBuf {
+        self.dir.join(PAIRED_DIR)
+    }
+
+    fn legacy_file(&self) -> PathBuf {
+        self.dir.join(LEGACY_TOKEN_FILE)
+    }
+
+    fn used_file(&self, id: &str) -> PathBuf {
+        self.paired_dir().join(format!("{id}.used"))
+    }
+
+    /// Wpisy od najstarszego; uszkodzone pliki są pomijane.
+    fn entries(&self) -> Vec<(String, Entry)> {
+        let Ok(dir) = std::fs::read_dir(self.paired_dir()) else { return Vec::new() };
+        let mut entries: Vec<(String, Entry)> = dir
+            .flatten()
+            .filter_map(|item| {
+                let name = item.file_name();
+                let id = name.to_str()?.strip_suffix(".json").filter(|id| valid_id(id))?.to_string();
+                let entry = serde_json::from_slice(&std::fs::read(item.path()).ok()?).ok()?;
+                Some((id, entry))
+            })
+            .collect();
+        entries.sort_by(|(a_id, a), (b_id, b)| a.added.cmp(&b.added).then_with(|| a_id.cmp(b_id)));
+        entries
+    }
+
+    /// Id dodatku z tym tokenem. Token działa tylko z `Origin` dodatku, który go dostał (GET z workera
+    /// dodatku nie ma nagłówka `Origin`). Token wklejony ręcznie (0.1.37) – bez sprawdzania `Origin`.
+    fn authorize(&self, token: &str, origin: Option<&str>) -> Option<String> {
+        let hash = crate::mirror::sha256_hex(token.as_bytes());
+        let paired = self
+            .entries()
+            .into_iter()
+            .find(|(_, entry)| same_token(&hash, &entry.token_sha256) && origin.is_none_or(|origin| origin == entry.origin))
+            .map(|(id, _)| id);
+        paired.or_else(|| read_token(&self.legacy_file()).filter(|legacy| same_token(token, legacy)).map(|_| LEGACY_ID.to_string()))
+    }
+
+    fn list(&self) -> Vec<PairedAddon> {
+        let mut list: Vec<PairedAddon> = self
+            .entries()
+            .into_iter()
+            .map(|(id, entry)| PairedAddon {
+                last_used: self.last_used(&id),
+                id,
+                browser: entry.browser,
+                addon: entry.addon,
+                version: entry.version,
+                origin: entry.origin,
+                added: entry.added,
+                legacy: false,
+            })
+            .collect();
+        if read_token(&self.legacy_file()).is_some() {
+            list.insert(0, PairedAddon { id: LEGACY_ID.into(), last_used: self.last_used(LEGACY_ID), legacy: true, ..Default::default() });
+        }
+        list
+    }
+
+    /// Nowy token dla dodatku z `request`; poprzednie połączenie tego samego dodatku przestaje działać
+    /// (dodatek trzyma jeden token).
+    fn add(&self, request: &PairRequest) -> Result<String, String> {
+        let token = generate_token()?;
+        let id = random_hex(8)?;
+        let entry = Entry {
+            token_sha256: crate::mirror::sha256_hex(token.as_bytes()),
+            origin: request.origin.clone(),
+            browser: request.browser.clone(),
+            addon: request.addon.clone(),
+            version: request.version.clone(),
+            added: unix_now(),
+        };
+        let dir = self.paired_dir();
+        create_private_dir(&dir)?;
+        let json = serde_json::to_vec_pretty(&entry).map_err(|e| e.to_string())?;
+        write_private(&dir.join(format!("{id}.json")), &json)?;
+        for (other, entry) in self.entries() {
+            if other != id && entry.origin == request.origin {
+                let _ = self.remove(&other);
+            }
+        }
+        Ok(token)
+    }
+
+    fn remove(&self, id: &str) -> Result<(), String> {
+        let path = if id == LEGACY_ID {
+            self.legacy_file()
+        } else if valid_id(id) {
+            self.paired_dir().join(format!("{id}.json"))
+        } else {
+            return Err(format!("nieprawidłowy identyfikator dodatku: {id}"));
+        };
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+        let _ = std::fs::remove_file(self.used_file(id));
+        Ok(())
+    }
+
+    fn last_used(&self, id: &str) -> Option<u64> {
+        std::fs::read_to_string(self.used_file(id)).ok()?.trim().parse().ok()
+    }
+
+    /// Czas ostatniej wysyłki – „ostatnio … temu” w Preferencjach.
+    fn touch(&self, id: &str) {
+        let dir = self.paired_dir();
+        if create_private_dir(&dir).is_ok() {
+            let _ = write_private(&self.used_file(id), unix_now().to_string().as_bytes());
+        }
+    }
+}
+
+/// Id wpisu: 16 małych cyfr szesnastkowych (nazwa pliku – bez ścieżek).
+fn valid_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
 
 fn read_token(path: &Path) -> Option<String> {
     let token = std::fs::read_to_string(path).ok()?.trim().to_string();
@@ -838,9 +1171,22 @@ fn generate_token() -> Result<String, String> {
     random_hex(24)
 }
 
-/// Zapis przez plik tymczasowy i zamianę nazwy – przerwany zapis nie zostawia uciętego tokenu. Plik
-/// tymczasowy ma losową nazwę, więc dwa okna zapisujące naraz nie usuwają sobie nawzajem plików.
-fn write_token(path: &Path, token: &str) -> Result<(), String> {
+/// Katalog tylko dla właściciela.
+fn create_private_dir(dir: &Path) -> Result<(), String> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir).map_err(|e| e.to_string())
+}
+
+/// Zapis z prawami tylko dla właściciela, przez plik tymczasowy i zamianę nazwy – przerwany zapis nie
+/// zostawia uciętego pliku. Plik tymczasowy ma losową nazwę, więc dwa okna zapisujące naraz nie usuwają
+/// sobie nawzajem plików.
+fn write_private(path: &Path, contents: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -854,7 +1200,7 @@ fn write_token(path: &Path, token: &str) -> Result<(), String> {
     }
     // Nieudane utworzenie – plik nie jest nasz, więc nie ma czego usuwać.
     let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
-    let written = file.write_all(format!("{token}\n").as_bytes()).and_then(|()| file.sync_all());
+    let written = file.write_all(contents).and_then(|()| file.sync_all());
     drop(file);
     if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
@@ -910,13 +1256,55 @@ mod tests {
         dir
     }
 
-    /// Odbiornik na wolnym porcie z tokenem i folderem w katalogu tymczasowym.
+    /// Odbiornik na wolnym porcie z folderem w katalogu tymczasowym i połączonym dodatkiem [`EXT`].
     fn receiver(dir: &Path) -> (ReceiverState, u16, String) {
-        let mut state = ReceiverState::with(0, Some(dir.join(TOKEN_FILE)));
+        let mut state = ReceiverState::with(0, Some(Store::new(dir.to_path_buf())));
         state.sync(true, &dir.join("zdjecia").display().to_string(), &egui::Context::default());
         let ReceiverStatus::Listening(port) = state.status().clone() else { panic!("brak nasłuchu: {:?}", state.status()) };
-        let token = state.token().unwrap();
+        let token = Store::new(dir.to_path_buf())
+            .add(&PairRequest { origin: EXT.into(), browser: "Testowa".into(), ..Default::default() })
+            .unwrap();
         (state, port, token)
+    }
+
+    /// Zgłoszenie bez zamykania wysyłania – jak przeglądarka, która czeka na odpowiedź.
+    fn send_waiting(port: u16, raw: String) -> std::thread::JoinHandle<(u16, String)> {
+        std::thread::spawn(move || {
+            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            stream.write_all(raw.as_bytes()).unwrap();
+            let mut out = Vec::new();
+            let _ = stream.read_to_end(&mut out);
+            let text = String::from_utf8_lossy(&out).into_owned();
+            (text.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0), text)
+        })
+    }
+
+    fn pair_raw(port: u16, origin: &str, body: &str) -> String {
+        format!(
+            "POST /pair HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// Czeka, aż okno dostanie pytanie o połączenie (`id` różne od `after`).
+    fn wait_pending(state: &ReceiverState, after: Option<u64>) -> PairRequest {
+        let start = Instant::now();
+        loop {
+            if let Some(request) = state.pending_pair().filter(|r| Some(r.id) != after) {
+                return request;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "brak pytania o połączenie");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_no_pending(state: &ReceiverState) {
+        let start = Instant::now();
+        while state.pending_pair().is_some() {
+            assert!(start.elapsed() < Duration::from_secs(5), "pytanie nie zniknęło");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn send(port: u16, raw: &[u8]) -> (u16, String) {
@@ -1006,12 +1394,18 @@ mod tests {
         let dir = temp_dir("odbior");
         let (mut state, port, token) = receiver(&dir);
         assert!(token.len() >= 32);
+        let list = state.paired().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].browser.as_str(), list[0].origin.as_str(), list[0].last_used), ("Testowa", EXT, None));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.join(TOKEN_FILE)).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600, "token tylko dla właściciela");
+            let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(dir.join(PAIRED_DIR)), 0o700, "katalog tylko dla właściciela");
+            assert_eq!(mode(dir.join(PAIRED_DIR).join(format!("{}.json", list[0].id))), 0o600, "wpis tylko dla właściciela");
         }
+        let stored = std::fs::read_to_string(dir.join(PAIRED_DIR).join(format!("{}.json", list[0].id))).unwrap();
+        assert!(!stored.contains(&token), "na dysku tylko skrót tokenu");
 
         let (status, text) = get(port, &format!("127.0.0.1:{port}"), &token, None);
         assert_eq!(status, 200, "{text}");
@@ -1036,6 +1430,7 @@ mod tests {
 
         let launch = state.try_recv().expect("zgłoszenie w kolejce okna");
         assert_eq!(launch.name.as_deref(), Some("Kubek ASONE Classic"));
+        assert!(state.paired().unwrap()[0].last_used.is_some(), "ostatnia wysyłka na liście");
         let folder = dir.join("zdjecia").canonicalize().unwrap().join("Kubek-ASONE-Classic");
         assert_eq!(launch.paths, vec![folder.join("kubek.png"), folder.join("kubek-2.png"), folder.join("image.jpg")]);
         assert_eq!(std::fs::read(&launch.paths[0]).unwrap(), PNG);
@@ -1045,15 +1440,17 @@ mod tests {
         assert_eq!(status, 200, "{text}");
         assert_eq!(state.try_recv(), Some(LaunchArgs { paths: Vec::new(), name: Some("Druga nazwa".into()) }));
 
-        // Nowy token: stary przestaje działać od razu.
-        state.regenerate_token().unwrap();
-        let (status, _) = get(port, &format!("127.0.0.1:{port}"), &token, None);
-        assert_eq!(status, 403);
-        let fresh = state.token().unwrap();
-        assert_ne!(fresh, token);
-        assert_eq!(read_token(&dir.join(TOKEN_FILE)).as_deref(), Some(fresh.as_str()));
-        let (status, _) = get(port, &format!("127.0.0.1:{port}"), &fresh, None);
-        assert_eq!(status, 200);
+        // Token tylko z adresu dodatku, który go dostał.
+        assert_eq!(post(port, &token, Some("chrome-extension://inny"), r#"{"name":"x"}"#).0, 403);
+        assert_eq!(get(port, &format!("127.0.0.1:{port}"), &token, Some("chrome-extension://inny")).0, 403);
+        assert_eq!(state.try_recv(), None);
+
+        // „Usuń”: token przestaje działać od razu.
+        let id = state.paired().unwrap()[0].id.clone();
+        state.remove_paired(&id).unwrap();
+        assert_eq!(get(port, &format!("127.0.0.1:{port}"), &token, None).0, 403);
+        assert!(state.paired().unwrap().is_empty());
+        assert!(!dir.join(PAIRED_DIR).join(format!("{id}.used")).exists());
 
         // Wyłączenie zwalnia port.
         state.sync(false, "", &egui::Context::default());
@@ -1127,7 +1524,7 @@ mod tests {
         let dir = temp_dir("port");
         let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = busy.local_addr().unwrap().port();
-        let mut state = ReceiverState::with(port, Some(dir.join(TOKEN_FILE)));
+        let mut state = ReceiverState::with(port, Some(Store::new(dir.clone())));
         let ctx = egui::Context::default();
         state.sync(true, "", &ctx);
         assert_eq!(state.status(), &ReceiverStatus::PortBusy(port));
@@ -1149,29 +1546,165 @@ mod tests {
         assert!(!same_token("", "abc"));
     }
 
-    /// „Nowy token” w oknie bez nasłuchu (port ma inne okno) działa od razu w oknie, które nasłuchuje.
+    /// „Usuń” w oknie bez nasłuchu (port ma inne okno) działa od razu w oknie, które nasłuchuje.
     #[test]
-    fn nowy_token_z_innego_okna() {
+    fn usuniecie_z_innego_okna() {
         let dir = temp_dir("dwa-okna");
-        let (mut state, port, old) = receiver(&dir);
-        let other = ReceiverState::with(port, Some(dir.join(TOKEN_FILE)));
-        other.regenerate_token().unwrap();
-        let new = other.token().unwrap();
-        assert_ne!(new, old);
-        assert_eq!(state.token().unwrap(), new, "okno z nasłuchem pokazuje nowy token");
+        let (mut state, port, token) = receiver(&dir);
+        let other = ReceiverState::with(port, Some(Store::new(dir.clone())));
+        let id = other.paired().unwrap()[0].id.clone();
         let host = format!("127.0.0.1:{port}");
-        assert_eq!(get(port, &host, &old, None).0, 403);
-        assert_eq!(get(port, &host, &new, None).0, 200);
+        assert_eq!(get(port, &host, &token, None).0, 200);
+        other.remove_paired(&id).unwrap();
+        assert_eq!(get(port, &host, &token, None).0, 403);
+        assert!(state.paired().unwrap().is_empty(), "okno z nasłuchem nie pokazuje usuniętego");
 
-        // Zgłoszenie przyjęte ze starym tokenem, który zmieniono w trakcie odbioru treści: bez zapisu.
+        // Zgłoszenie przyjęte przed usunięciem dodatku, które kończy odbiór treści już po nim: bez zapisu.
+        let token = Store::new(dir.clone()).add(&PairRequest { origin: EXT.into(), ..Default::default() }).unwrap();
         let config = state.server.as_ref().unwrap().config.clone();
+        let id = other.paired().unwrap()[0].id.clone();
+        other.remove_paired(&id).unwrap();
         let body = json!({ "name": "x", "images": [{ "data_base64": b64(PNG) }] }).to_string();
-        let reply = open(body.as_bytes(), &old, Some(EXT), &config, &state.tx, &egui::Context::default());
+        let reply = open(body.as_bytes(), &token, Some(EXT), &config, &state.tx, &egui::Context::default());
         assert_eq!(reply.status, 403);
-        assert!(reply.body["error"].as_str().unwrap().contains("w trakcie"), "{}", reply.body);
+        assert!(reply.body["error"].as_str().unwrap().contains("usunięto"), "{}", reply.body);
         assert_eq!(state.try_recv(), None);
         assert!(!dir.join("zdjecia").join("x").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// „Połącz z AsOne”: zgoda daje token tylko temu dodatkowi, drugie pytanie naraz czeka, odmowa daje
+    /// przerwę, a ponowne połączenie tego samego dodatku zastępuje poprzednie.
+    #[test]
+    fn parowanie_zgoda_odmowa_i_przerwa() {
+        let dir = temp_dir("parowanie");
+        let (mut state, port, _) = receiver(&dir);
+        let host = format!("127.0.0.1:{port}");
+        const BRAVE: &str = "chrome-extension://brave";
+        let body = r#"{"browser":"Brave\u202e","addon":"AsOne","version":"0.1.0"}"#;
+
+        let first = send_waiting(port, pair_raw(port, BRAVE, body));
+        let request = wait_pending(&state, None);
+        assert_eq!((request.browser.as_str(), request.addon.as_str(), request.version.as_str()), ("Brave", "AsOne", "0.1.0"));
+        assert_eq!((request.origin.as_str(), request.replaces), (BRAVE, false));
+        // Drugie pytanie w tym samym czasie – od razu odmowa, bez drugiego okienka.
+        let (status, text) = send_waiting(port, pair_raw(port, EXT, "{}")).join().unwrap();
+        assert_eq!((status, body_json(&text)["code"].as_str()), (409, Some("busy")), "{text}");
+        state.answer_pair(request.id, true);
+        let (status, text) = first.join().unwrap();
+        assert_eq!(status, 200, "{text}");
+        assert!(text.contains(&format!("Access-Control-Allow-Origin: {BRAVE}")));
+        let token = body_json(&text)["token"].as_str().unwrap().to_string();
+        assert_eq!(state.pending_pair(), None);
+
+        assert_eq!(get(port, &host, &token, None).0, 200);
+        assert_eq!(get(port, &host, &token, Some(BRAVE)).0, 200);
+        assert_eq!(get(port, &host, &token, Some(EXT)).0, 403, "token innego dodatku");
+        assert_eq!(post(port, &token, Some(BRAVE), r#"{"name":"Z Brave"}"#).0, 200);
+        assert_eq!(state.try_recv().and_then(|l| l.name).as_deref(), Some("Z Brave"));
+        let list = state.paired().unwrap();
+        let mut browsers: Vec<_> = list.iter().map(|a| a.browser.as_str()).collect();
+        browsers.sort_unstable();
+        assert_eq!(browsers, ["Brave", "Testowa"]);
+
+        // Odmowa: dodatek dostaje kod `rejected`, a przez chwilę kolejne pytania nie docierają do okna.
+        let again = send_waiting(port, pair_raw(port, BRAVE, body));
+        let request = wait_pending(&state, Some(request.id));
+        assert!(request.replaces, "ten dodatek jest już połączony");
+        state.answer_pair(request.id, false);
+        let (status, text) = again.join().unwrap();
+        assert_eq!((status, body_json(&text)["code"].as_str()), (403, Some("rejected")), "{text}");
+        let (status, text) = send_waiting(port, pair_raw(port, BRAVE, body)).join().unwrap();
+        assert_eq!((status, body_json(&text)["code"].as_str()), (429, Some("cooldown")), "{text}");
+        assert_eq!(state.pending_pair(), None);
+        assert_eq!(get(port, &host, &token, None).0, 200, "odmowa nie odcina połączonego dodatku");
+
+        // Po przerwie: zgoda zastępuje poprzednie połączenie tego dodatku.
+        lock(&state.server.as_ref().unwrap().config).cooldown_until = None;
+        let again = send_waiting(port, pair_raw(port, BRAVE, body));
+        let request = wait_pending(&state, Some(request.id));
+        state.answer_pair(request.id, true);
+        let (status, text) = again.join().unwrap();
+        assert_eq!(status, 200, "{text}");
+        let fresh = body_json(&text)["token"].as_str().unwrap().to_string();
+        assert_eq!(get(port, &host, &token, None).0, 403, "stary token tego dodatku nie działa");
+        assert_eq!(get(port, &host, &fresh, None).0, 200);
+        assert_eq!(state.paired().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Pytanie bez odpowiedzi wygasa, zamknięte Opcje dodatku je zamykają, a wyłączenie odbioru kończy je
+    /// odmową. Strona WWW nie może zapytać.
+    #[test]
+    fn parowanie_wygasa_i_konczy_sie_z_polaczeniem() {
+        let dir = temp_dir("parowanie-koniec");
+        let mut state = ReceiverState::with(0, Some(Store::new(dir.clone())));
+        state.pair_timeout = Duration::from_millis(300);
+        let ctx = egui::Context::default();
+        state.sync(true, &dir.join("zdjecia").display().to_string(), &ctx);
+        let ReceiverStatus::Listening(port) = state.status().clone() else { panic!("brak nasłuchu") };
+
+        let (status, text) = send_waiting(port, pair_raw(port, EXT, "{}")).join().unwrap();
+        assert_eq!((status, body_json(&text)["code"].as_str()), (408, Some("timeout")), "{text}");
+        assert_eq!(state.pending_pair(), None);
+
+        // Zamknięte Opcje dodatku: połączenie zerwane – pytanie znika z okna.
+        lock(&state.server.as_ref().unwrap().config).pair_timeout = Duration::from_secs(20);
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        stream.write_all(pair_raw(port, EXT, "{}").as_bytes()).unwrap();
+        wait_pending(&state, None);
+        drop(stream);
+        wait_no_pending(&state);
+
+        // Strona WWW, zły Host, za duża treść.
+        assert_eq!(send(port, pair_raw(port, "https://sklep.test", "{}").as_bytes()).0, 403);
+        let raw = pair_raw(port, EXT, "{}").replace(&format!("127.0.0.1:{port}"), &format!("sklep.test:{port}"));
+        assert_eq!(send(port, raw.as_bytes()).0, 403);
+        let big = format!("{{\"browser\":\"{}\"}}", "x".repeat(MAX_PAIR_BODY));
+        assert_eq!(send(port, pair_raw(port, EXT, &big).as_bytes()).0, 413);
+        assert_eq!(send(port, pair_raw(port, EXT, "nie json").as_bytes()).0, 400);
+        assert_eq!(state.pending_pair(), None);
+
+        // Wyłączenie odbioru w trakcie pytania: odmowa `stopped`, pytanie znika.
+        let waiting = send_waiting(port, pair_raw(port, EXT, "{}"));
+        wait_pending(&state, None);
+        state.sync(false, "", &ctx);
+        let (status, text) = waiting.join().unwrap();
+        assert_eq!((status, body_json(&text)["code"].as_str()), (503, Some("stopped")), "{text}");
+        assert_eq!(state.pending_pair(), None);
+        assert!(Store::new(dir.clone()).list().is_empty(), "bez zgody nic nie zapisano");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Token wklejony ręcznie w AsOne 0.1.37 działa dalej (bez sprawdzania `Origin`) i jest na liście.
+    #[test]
+    fn token_wklejony_recznie() {
+        let dir = temp_dir("reczny");
+        let legacy = generate_token().unwrap();
+        std::fs::write(dir.join(LEGACY_TOKEN_FILE), format!("{legacy}\n")).unwrap();
+        let (mut state, port, _) = receiver(&dir);
+        let host = format!("127.0.0.1:{port}");
+        assert_eq!(get(port, &host, &legacy, None).0, 200);
+        assert_eq!(post(port, &legacy, Some("chrome-extension://dowolny"), r#"{"name":"Ręcznie"}"#).0, 200);
+        assert_eq!(state.try_recv().and_then(|l| l.name).as_deref(), Some("Ręcznie"));
+        let list = state.paired().unwrap();
+        assert_eq!(list.iter().map(|a| (a.id.as_str(), a.legacy)).collect::<Vec<_>>()[0], (LEGACY_ID, true));
+        assert!(list[0].last_used.is_some());
+        state.remove_paired(LEGACY_ID).unwrap();
+        assert!(!dir.join(LEGACY_TOKEN_FILE).exists());
+        assert_eq!(get(port, &host, &legacy, None).0, 403);
+        assert!(state.remove_paired("../addons-token").is_err(), "tylko identyfikatory z listy");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tekst_od_dodatku_do_okna() {
+        assert_eq!(clean_label("  Brave\u{202e}  \n Beta\u{0}", 40), "Brave Beta");
+        assert_eq!(clean_label(&"ą".repeat(50), 40).chars().count(), 40);
+        assert_eq!(crate::prefs::extension_id("chrome-extension://abcdef/"), "abcdef");
+        assert!(valid_id("0123456789abcdef"));
+        assert!(!valid_id("0123456789ABCDEF"));
+        assert!(!valid_id("../../etc/passwd"));
     }
 
     thread_local! {
@@ -1237,23 +1770,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Dwa okna zapisują token naraz: każdy zapis się udaje, w pliku jest cały token, bez plików tymczasowych.
+    /// Dwa okna zapisują ten sam plik naraz: każdy zapis się udaje, plik jest cały, bez plików tymczasowych.
     #[test]
-    fn zapis_tokenu_z_dwoch_okien_naraz() {
+    fn zapis_z_dwoch_okien_naraz() {
         let dir = temp_dir("zapis");
-        let path = dir.join(TOKEN_FILE);
+        let path = dir.join("wpis.used");
         let writers: Vec<_> = (0..4)
             .map(|_| {
                 let path = path.clone();
-                std::thread::spawn(move || (0..50).try_for_each(|_| write_token(&path, &generate_token()?)))
+                std::thread::spawn(move || (0..50).try_for_each(|_| write_private(&path, generate_token()?.as_bytes())))
             })
             .collect();
         for writer in writers {
             writer.join().unwrap().unwrap();
         }
-        assert!(read_token(&path).is_some());
+        assert_eq!(std::fs::read_to_string(&path).unwrap().len(), 48);
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, [TOKEN_FILE]);
+        assert_eq!(names, ["wpis.used"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

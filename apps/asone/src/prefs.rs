@@ -30,8 +30,8 @@ pub struct PrefsResult {
     pub edit_text: Option<(crate::platform::TextTarget, String)>,
     /// Wznów automatyczne wklejanie ze schowka w bieżącej sesji.
     pub resume_hover_paste: bool,
-    /// „Nowy token” odbiornika dodatku przeglądarki.
-    pub new_addons_token: bool,
+    /// „Usuń” połączony dodatek przeglądarki (id z listy).
+    pub remove_addon: Option<String>,
     /// „Wybierz…” folder na zdjęcia z dodatku (okno systemowe).
     pub pick_addons_folder: bool,
 }
@@ -47,13 +47,69 @@ pub enum ReceiverStatus {
     Error(String),
 }
 
-/// Dodatki przeglądarki: stan, token i folder domyślny (tylko desktop, tylko przy otwartej sekcji).
+/// Dodatki przeglądarki: stan, połączone dodatki i folder domyślny (tylko desktop, tylko przy otwartej sekcji).
 pub struct AddonsView {
     /// Opcja w zastosowanych ustawieniach (szkic może się różnić do „Zastosuj”).
     pub enabled: bool,
     pub status: ReceiverStatus,
-    pub token: Result<String, String>,
+    pub paired: Result<Vec<PairedAddon>, String>,
     pub default_folder: String,
+}
+
+/// Pytanie dodatku o połączenie z AsOne („Zezwól” / „Odrzuć” w oknie).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PairRequest {
+    pub id: u64,
+    /// Przeglądarka, nazwa i wersja – tak, jak przedstawia się sam dodatek.
+    pub browser: String,
+    pub addon: String,
+    pub version: String,
+    /// `chrome-extension://<identyfikator>` – z nagłówka `Origin` (ustawia go przeglądarka, nie dodatek).
+    pub origin: String,
+    /// Ten dodatek jest już połączony – nowe połączenie zastąpi poprzednie.
+    pub replaces: bool,
+}
+
+/// Połączony dodatek na liście w Preferencjach.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PairedAddon {
+    pub id: String,
+    pub browser: String,
+    pub addon: String,
+    pub version: String,
+    pub origin: String,
+    /// Chwila połączenia i ostatniej wysyłki – sekundy od 1970 (UTC).
+    pub added: u64,
+    pub last_used: Option<u64>,
+    /// Token wklejony ręcznie w AsOne 0.1.37 (przed parowaniem).
+    pub legacy: bool,
+}
+
+/// Identyfikator dodatku z adresu `chrome-extension://<identyfikator>/`.
+pub fn extension_id(origin: &str) -> &str {
+    let id = origin.split_once("://").map_or(origin, |(_, rest)| rest);
+    id.trim_end_matches('/')
+}
+
+/// „Brave, dodatek 0.1.0” – jak dodatek się przedstawił.
+pub fn addon_title(browser: &str, version: &str) -> String {
+    match (browser.is_empty(), version.is_empty()) {
+        (false, false) => t!("{browser}, dodatek {version}", browser = browser, version = version),
+        (false, true) => t!("{browser}, dodatek", browser = browser),
+        (true, false) => t!("Dodatek {version}", version = version),
+        (true, true) => t!("Dodatek").to_string(),
+    }
+}
+
+/// „5 min temu” – od chwili `then` do `now` (sekundy od 1970).
+pub fn time_ago(now: u64, then: u64) -> String {
+    let secs = now.saturating_sub(then);
+    match secs {
+        0..60 => t!("przed chwilą").to_string(),
+        60..3600 => t!("{n} min temu", n = secs / 60),
+        3600..86400 => t!("{n} godz. temu", n = secs / 3600),
+        _ => t!("{n} temu", n = crate::i18n::count((secs / 86400) as usize, "dzień", "dni", "dni", "day", "days")),
+    }
 }
 
 /// Android: pole klucza otwiera systemowe okno z klawiaturą (pola egui jej tam nie dostają).
@@ -379,7 +435,7 @@ fn addons_page(ui: &mut Ui, s: &mut Settings, view: Option<&AddonsView>, result:
     egui::Grid::new("prefs_addons").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
         row(ui, "", |ui| {
             ui.checkbox(&mut s.addons_receive, t!("Odbieraj zdjęcia z przeglądarki")).on_hover_text(t!(
-                "AsOne nasłuchuje tylko na tym komputerze (127.0.0.1) i przyjmuje zdjęcia wyłącznie od dodatku z tokenem."
+                "AsOne nasłuchuje tylko na tym komputerze (127.0.0.1) i przyjmuje zdjęcia wyłącznie od połączonych dodatków."
             ));
         });
         let Some(view) = view else { return };
@@ -403,29 +459,52 @@ fn addons_page(ui: &mut Ui, s: &mut Settings, view: Option<&AddonsView>, result:
                 }
             });
         });
-        row(ui, t!("Token"), |ui| {
+        row(ui, t!("Połączone"), |ui| {
             ui.vertical(|ui| {
-                match &view.token {
-                    Ok(token) => {
-                        ui.horizontal(|ui| {
-                            ui.monospace(crate::settings::masked_key(token));
-                            if ui.button(t!("Kopiuj")).clicked() {
-                                ui.ctx().copy_text(token.clone());
-                            }
-                            if ui
-                                .button(t!("Nowy token"))
-                                .on_hover_text(t!("Stary token przestaje działać od razu – wklej nowy w Opcjach dodatku."))
-                                .clicked()
-                            {
-                                result.new_addons_token = true;
-                            }
-                        });
+                match &view.paired {
+                    Ok(list) if list.is_empty() => {
+                        ui.colored_label(pal.text_dim, t!("Brak połączonych dodatków."));
+                    }
+                    Ok(list) => {
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                        for addon in list {
+                            ui.horizontal(|ui| {
+                                let title = if addon.legacy {
+                                    t!("Token wklejony ręcznie").to_string()
+                                } else {
+                                    addon_title(&addon.browser, &addon.version)
+                                };
+                                let label = ui.label(title);
+                                if !addon.legacy {
+                                    label.on_hover_text(t!(
+                                        "{addon}\nIdentyfikator: {id}\nPołączono {ago}",
+                                        addon = addon.addon,
+                                        id = extension_id(&addon.origin),
+                                        ago = time_ago(now, addon.added)
+                                    ));
+                                }
+                                let used = match addon.last_used {
+                                    Some(at) => t!("ostatnio wysłał {ago}", ago = time_ago(now, at)),
+                                    None => t!("jeszcze nic nie wysłał").to_string(),
+                                };
+                                ui.colored_label(pal.text_dim, used);
+                                if ui
+                                    .small_button(t!("Usuń"))
+                                    .on_hover_text(t!(
+                                        "Dodatek przestaje działać od razu – żeby znowu wysyłać zdjęcia, połącz go ponownie."
+                                    ))
+                                    .clicked()
+                                {
+                                    result.remove_addon = Some(addon.id.clone());
+                                }
+                            });
+                        }
                     }
                     Err(e) => {
-                        ui.colored_label(pal.warning, t!("Nie udało się zapisać tokenu: {e}", e = e));
+                        ui.colored_label(pal.warning, t!("Nie udało się odczytać listy: {e}", e = e));
                     }
                 }
-                ui.small(t!("Wklej go w Opcjach dodatku; adres zostaje http://127.0.0.1:47321."));
+                ui.small(t!("W Opcjach dodatku kliknij „Połącz z AsOne” – AsOne zapyta o zgodę."));
             });
         });
         row(ui, t!("Folder"), |ui| {
