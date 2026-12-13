@@ -1286,7 +1286,7 @@ mod tests {
 
         assert_eq!(fit_middle_text("#1 · ", "Kubek-1.jpg", 200.0, fixed), "#1 · Kubek-1.jpg");
 
-        let vacuum = "Odkurzacz-pioracy-THOMAS-Aquatic-Lynx-z-filtrem-wodnym-i-turboszczotka-2-ver2.jpg";
+        let vacuum = "Odkurzacz-pioracy-MARKA-Model-Seria-z-filtrem-wodnym-i-turboszczotka-2-ver2.jpg";
         assert_eq!(split_preserved_tail(vacuum).1, "-2-ver2.jpg");
         for w in [200.0, 160.0, 120.0, 112.0] {
             for measure in [&fixed as &dyn Fn(&str) -> f32, &proportional] {
