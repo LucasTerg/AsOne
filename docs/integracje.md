@@ -61,12 +61,14 @@ Błąd: `{"ok": false, "error": "…"}` z kodem 400, 403, 404, 405, 408, 411, 41
   produktu, i od razu otwierają się w tym oknie. Nazwa produktu działa jak `--name` (sama nazwa, bez
   zdjęć, zmienia tylko nazwę w oknie).
 - Każde zgłoszenie wymaga nagłówka `X-AsOne-Token`. Token jest w pliku `addons-token` w katalogu danych
-  AsOne (prawa tylko dla właściciela); „Nowy token” w Preferencjach unieważnia stary od razu.
+  AsOne (prawa tylko dla właściciela); „Nowy token” w Preferencjach unieważnia stary od razu, także
+  w innym otwartym oknie AsOne – odbiornik sprawdza token z pliku przy każdym zgłoszeniu i jeszcze raz
+  przed zapisem zdjęć.
 - `Host` musi być `127.0.0.1:47321` albo `localhost:47321`. `POST` i `OPTIONS` tylko z nagłówkiem
   `Origin: chrome-extension://…`; `GET` także bez `Origin` (worker dodatku go nie wysyła), ale nie ze
   strony WWW.
 - Limity: treść do 128 MiB z wymaganym `Content-Length`, do 100 zdjęć w zgłoszeniu, najwyżej
-  4 połączenia naraz, 30 s na każdą operację. Zdjęcia tylko w formatach, które AsOne otwiera
+  4 połączenia naraz, nagłówki i treść w 30 s łącznie. Zdjęcia tylko w formatach, które AsOne otwiera
   (JPEG, PNG, WebP, AVIF, TIFF, BMP – rozpoznawane po zawartości). Pliki nigdy nie są nadpisywane:
   przy powtórzonej nazwie powstaje `nazwa-2.jpg`.
 - Gdy port jest zajęty (działa mostek albo drugie okno AsOne), Preferencje pokazują „Port 47321 zajęty”,

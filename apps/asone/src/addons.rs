@@ -8,16 +8,17 @@
 //! Zabezpieczenia jak w mostku, a do tego nagłówek `Host`:
 //! - nasłuch tylko na 127.0.0.1 i tylko z włączoną opcją (domyślnie wyłączona);
 //! - token `X-AsOne-Token` porównywany w stałym czasie; plik `addons-token` w katalogu danych AsOne,
-//!   z prawami tylko dla właściciela;
+//!   z prawami tylko dla właściciela, to jedyne źródło tokenu – nasłuch czyta go przy każdym zgłoszeniu
+//!   (i jeszcze raz przed zapisem), więc „Nowy token” z dowolnego okna działa od razu;
 //! - `Host` tylko `127.0.0.1:47321` albo `localhost:47321` – strona WWW nie dotrze tu przez własną domenę
 //!   (DNS rebinding);
 //! - `Origin`: POST i OPTIONS tylko z `chrome-extension://…`; GET także bez nagłówka (worker dodatku go
 //!   nie wysyła), ale nigdy ze strony WWW;
-//! - limity: nagłówki do 16 KiB w 30 s, treść do 128 MiB z wymaganym `Content-Length` (czytana dopiero
-//!   po sprawdzeniu tokenu), do 100 zdjęć, 30 s na każdą operację, najwyżej 4 połączenia naraz;
+//! - limity: nagłówki do 16 KiB w 30 s łącznie, treść do 128 MiB z wymaganym `Content-Length` (czytana
+//!   dopiero po sprawdzeniu tokenu) w 30 s łącznie, do 100 zdjęć, najwyżej 4 połączenia naraz;
 //! - zdjęcie musi mieć format, który AsOne otwiera (rozpoznany po zawartości); nazwy pliku i folderu bez
 //!   ścieżek, zapis tylko do nowych plików (bez nadpisywania) wewnątrz wybranego folderu. Przy otwieraniu
-//!   obowiązuje zwykły limit pamięci dekodera (`asone_core::imageio::MAX_DECODE_BYTES`).
+//!   obowiązują te same limity dekodera co przy otwieraniu pliku z dysku.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -50,9 +51,9 @@ const DRAIN_BYTES: u64 = 16 * 1024 * 1024;
 /// Jak często próbować zająć port, gdy jest zajęty (np. przez mostek albo drugie okno AsOne).
 const RETRY_BIND: Duration = Duration::from_secs(5);
 
-/// Token i folder zapisu – zmiana w Preferencjach działa bez ponownego uruchamiania nasłuchu.
+/// Plik tokenu i folder zapisu – zmiana w Preferencjach działa bez ponownego uruchamiania nasłuchu.
 struct Config {
-    token: String,
+    token_file: PathBuf,
     folder: PathBuf,
 }
 
@@ -70,7 +71,6 @@ pub struct ReceiverState {
     status: ReceiverStatus,
     port: u16,
     token_file: Option<PathBuf>,
-    token: Option<String>,
     /// Ustawienie folderu i wyliczona ścieżka (folder domyślny czyta ustawienia pulpitu z dysku).
     folder: Option<(String, PathBuf)>,
     default_folder: Option<PathBuf>,
@@ -89,18 +89,7 @@ impl ReceiverState {
         // Kolejka zostaje po zatrzymaniu nasłuchu – zgłoszenie przyjęte tuż przed wyłączeniem
         // opcji i tak trafi do okna.
         let (tx, rx) = crossbeam_channel::unbounded();
-        Self {
-            server: None,
-            tx,
-            rx,
-            status: ReceiverStatus::Off,
-            port,
-            token_file,
-            token: None,
-            folder: None,
-            default_folder: None,
-            last_attempt: None,
-        }
+        Self { server: None, tx, rx, status: ReceiverStatus::Off, port, token_file, folder: None, default_folder: None, last_attempt: None }
     }
 
     /// Uruchamia albo zatrzymuje nasłuch według Preferencji. Zajęty port – kolejna próba co [`RETRY_BIND`].
@@ -127,7 +116,9 @@ impl ReceiverState {
             }
         }
         self.last_attempt = Some(Instant::now());
-        let started = self.token().and_then(|token| {
+        // Token musi istnieć, zanim nasłuch ruszy (nasłuch czyta go z pliku przy każdym zgłoszeniu).
+        let started = self.token().and_then(|_| {
+            let token_file = self.token_path()?;
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, self.port))
                 .map_err(|e| if e.kind() == std::io::ErrorKind::AddrInUse { None } else { Some(e.to_string()) });
             let listener = match listener {
@@ -135,7 +126,7 @@ impl ReceiverState {
                 Err(None) => return Ok(None),
                 Err(Some(e)) => return Err(e),
             };
-            let config = Arc::new(Mutex::new(Config { token, folder }));
+            let config = Arc::new(Mutex::new(Config { token_file, folder }));
             Server::start(listener, config, self.tx.clone(), ctx.clone()).map(Some)
         });
         match started {
@@ -163,34 +154,26 @@ impl ReceiverState {
         self.rx.try_recv().ok()
     }
 
-    /// Token dodatku: z pliku albo nowy (zapisany z prawami tylko dla właściciela).
-    pub fn token(&mut self) -> Result<String, String> {
-        if let Some(token) = &self.token {
-            return Ok(token.clone());
+    /// Token dodatku z pliku – bez kopii w pamięci, więc „Nowy token” z innego okna widać od razu. Brak
+    /// pliku: nowy token, zapisany z prawami tylko dla właściciela.
+    pub fn token(&self) -> Result<String, String> {
+        let path = self.token_path()?;
+        if let Some(token) = read_token(&path) {
+            return Ok(token);
         }
-        let path = self.token_file.clone().ok_or_else(|| t!("brak katalogu danych").to_string())?;
-        let token = match read_token(&path) {
-            Some(token) => token,
-            None => {
-                let token = generate_token()?;
-                write_token(&path, &token)?;
-                token
-            }
-        };
-        self.token = Some(token.clone());
-        Ok(token)
-    }
-
-    /// „Nowy token”: stary przestaje działać od razu, także w działającym nasłuchu.
-    pub fn regenerate_token(&mut self) -> Result<(), String> {
-        let path = self.token_file.clone().ok_or_else(|| t!("brak katalogu danych").to_string())?;
         let token = generate_token()?;
         write_token(&path, &token)?;
-        if let Some(server) = &self.server {
-            lock(&server.config).token = token.clone();
-        }
-        self.token = Some(token);
-        Ok(())
+        // Drugie okno mogło w tej samej chwili zapisać swój – obowiązuje ten z pliku.
+        Ok(read_token(&path).unwrap_or(token))
+    }
+
+    /// „Nowy token”: stary przestaje działać od razu – w nasłuchu tego i każdego innego okna.
+    pub fn regenerate_token(&self) -> Result<(), String> {
+        write_token(&self.token_path()?, &generate_token()?)
+    }
+
+    fn token_path(&self) -> Result<PathBuf, String> {
+        self.token_file.clone().ok_or_else(|| t!("brak katalogu danych").to_string())
     }
 
     /// Folder, gdy w Preferencjach pole jest puste: `Pobrane/AsOne`.
@@ -458,6 +441,13 @@ fn same_token(given: &str, expected: &str) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// Token z nagłówka wobec aktualnego tokenu z pliku (brak pliku – odmowa).
+fn token_valid(given: Option<&str>, config: &Shared) -> bool {
+    let Some(given) = given else { return false };
+    let path = lock(config).token_file.clone();
+    read_token(&path).is_some_and(|expected| same_token(given, &expected))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn route(
     head: &Head,
@@ -477,7 +467,7 @@ fn route(
         return Reply::error(403, None, "Niedozwolony nagłówek Host");
     }
     let from_extension = origin.is_some_and(is_extension_origin);
-    let token_ok = token.is_some_and(|t| same_token(t, &lock(config).token));
+    let token_ok = token_valid(token, config);
     match head.method.as_str() {
         "OPTIONS" if from_extension => Reply { status: 204, allow_origin: origin.map(str::to_string), body: Value::Null, preflight: true },
         // Worker dodatku nie dodaje `Origin` do GET (test połączenia w Opcjach) – brak nagłówka jest więc
@@ -506,7 +496,7 @@ fn route(
             match read_body(head, reader, stream, origin) {
                 Ok(body) => {
                     *body_read = true;
-                    open(&body, origin, config, tx, ctx)
+                    open(&body, token.unwrap_or_default(), origin, config, tx, ctx)
                 }
                 Err(reply) => reply,
             }
@@ -529,14 +519,30 @@ fn read_body(head: &Head, reader: &mut BufReader<&TcpStream>, stream: &TcpStream
     if length > MAX_BODY {
         return Err(Reply::error(413, origin, "Przekroczono limit rozmiaru żądania (128 MiB)"));
     }
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    read_exact_until(reader, stream, length, Instant::now() + IO_TIMEOUT).ok_or_else(|| Reply::error(400, origin, "Niepełna treść żądania"))
+}
+
+/// Dokładnie `length` bajtów do `deadline`: każdy odczyt czeka najwyżej do końca tego czasu, więc
+/// wysyłanie po bajcie nie zajmie miejsca w limicie połączeń na dłużej (jak w [`read_head`]).
+fn read_exact_until(reader: &mut BufReader<&TcpStream>, stream: &TcpStream, length: usize, deadline: Instant) -> Option<Vec<u8>> {
     // Bufor rośnie razem z odebranymi danymi – sam nagłówek nie rezerwuje 128 MiB.
     let mut body = Vec::with_capacity(length.min(1 << 20));
-    let complete = reader.take(length as u64).read_to_end(&mut body).is_ok() && body.len() == length;
-    if !complete {
-        return Err(Reply::error(400, origin, "Niepełna treść żądania"));
+    let mut chunk = [0u8; 64 * 1024];
+    while body.len() < length {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let _ = stream.set_read_timeout(Some(left));
+        let want = (length - body.len()).min(chunk.len());
+        match reader.read(&mut chunk[..want]) {
+            Ok(0) => return None,
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
     }
-    Ok(body)
+    Some(body)
 }
 
 // --- POST /open -----------------------------------------------------------------------------------
@@ -558,7 +564,7 @@ struct ImageIn<'a> {
     data_base64: Option<&'a str>,
 }
 
-fn open(body: &[u8], origin: Option<&str>, config: &Shared, tx: &Sender<LaunchArgs>, ctx: &egui::Context) -> Reply {
+fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Sender<LaunchArgs>, ctx: &egui::Context) -> Reply {
     let request: OpenRequest = match serde_json::from_slice(body) {
         Ok(request) => request,
         Err(e) => return Reply::error(400, origin, format!("Nieprawidłowy JSON: {e}")),
@@ -596,6 +602,10 @@ fn open(body: &[u8], origin: Option<&str>, config: &Shared, tx: &Sender<LaunchAr
     }
     drop(images);
 
+    // „Nowy token” w trakcie odbioru treści – zgłoszenie ze starym nie zapisuje już niczego.
+    if !token_valid(Some(token), config) {
+        return Reply::error(403, origin, "Token zmieniono w trakcie zgłoszenia – wyślij ponownie z nowym tokenem");
+    }
     let folder = lock(config).folder.clone();
     let saved = if decoded.is_empty() {
         Vec::new()
@@ -794,20 +804,25 @@ fn read_token(path: &Path) -> Option<String> {
     (token.len() >= 32 && token.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(token)
 }
 
-/// 192 bity z generatora systemu, zapisane szesnastkowo.
-fn generate_token() -> Result<String, String> {
-    let mut bytes = [0u8; 24];
+/// `count` bajtów z generatora systemu, zapisanych szesnastkowo.
+fn random_hex(count: usize) -> Result<String, String> {
+    let mut bytes = vec![0u8; count];
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Zapis przez plik tymczasowy i zamianę nazwy – przerwany zapis nie zostawia uciętego tokenu.
+/// Token: 192 bity.
+fn generate_token() -> Result<String, String> {
+    random_hex(24)
+}
+
+/// Zapis przez plik tymczasowy i zamianę nazwy – przerwany zapis nie zostawia uciętego tokenu. Plik
+/// tymczasowy ma losową nazwę, więc dwa okna zapisujące naraz nie usuwają sobie nawzajem plików.
 fn write_token(path: &Path, token: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
+    let tmp = path.with_extension(format!("{}.tmp", random_hex(8)?));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -815,7 +830,10 @@ fn write_token(path: &Path, token: &str) -> Result<(), String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let written = options.open(&tmp).and_then(|mut file| file.write_all(format!("{token}\n").as_bytes()).and_then(|()| file.sync_all()));
+    // Nieudane utworzenie – plik nie jest nasz, więc nie ma czego usuwać.
+    let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
+    let written = file.write_all(format!("{token}\n").as_bytes()).and_then(|()| file.sync_all());
+    drop(file);
     if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.to_string());
@@ -1107,5 +1125,80 @@ mod tests {
         assert!(!same_token("abd", "abc"));
         assert!(!same_token("ab", "abc"));
         assert!(!same_token("", "abc"));
+    }
+
+    /// „Nowy token” w oknie bez nasłuchu (port ma inne okno) działa od razu w oknie, które nasłuchuje.
+    #[test]
+    fn nowy_token_z_innego_okna() {
+        let dir = temp_dir("dwa-okna");
+        let (mut state, port, old) = receiver(&dir);
+        let other = ReceiverState::with(port, Some(dir.join(TOKEN_FILE)));
+        other.regenerate_token().unwrap();
+        let new = other.token().unwrap();
+        assert_ne!(new, old);
+        assert_eq!(state.token().unwrap(), new, "okno z nasłuchem pokazuje nowy token");
+        let host = format!("127.0.0.1:{port}");
+        assert_eq!(get(port, &host, &old, None).0, 403);
+        assert_eq!(get(port, &host, &new, None).0, 200);
+
+        // Zgłoszenie przyjęte ze starym tokenem, który zmieniono w trakcie odbioru treści: bez zapisu.
+        let config = state.server.as_ref().unwrap().config.clone();
+        let body = json!({ "name": "x", "images": [{ "data_base64": b64(PNG) }] }).to_string();
+        let reply = open(body.as_bytes(), &old, Some(EXT), &config, &state.tx, &egui::Context::default());
+        assert_eq!(reply.status, 403);
+        assert!(reply.body["error"].as_str().unwrap().contains("w trakcie"), "{}", reply.body);
+        assert_eq!(state.try_recv(), None);
+        assert!(!dir.join("zdjecia").join("x").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dwa okna zapisują token naraz: każdy zapis się udaje, w pliku jest cały token, bez plików tymczasowych.
+    #[test]
+    fn zapis_tokenu_z_dwoch_okien_naraz() {
+        let dir = temp_dir("zapis");
+        let path = dir.join(TOKEN_FILE);
+        let writers: Vec<_> = (0..4)
+            .map(|_| {
+                let path = path.clone();
+                std::thread::spawn(move || (0..50).try_for_each(|_| write_token(&path, &generate_token()?)))
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap().unwrap();
+        }
+        assert!(read_token(&path).is_some());
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, [TOKEN_FILE]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Treść wysyłana po bajcie nie przedłuża zgłoszenia – liczy się łączny czas odbioru.
+    #[test]
+    fn tresc_w_lacznym_limicie_czasu() {
+        let pair = || {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            (client, listener.accept().unwrap().0)
+        };
+        let (mut client, server) = pair();
+        let writer = std::thread::spawn(move || {
+            for _ in 0..20 {
+                if client.write_all(b"x").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let start = Instant::now();
+        let read = read_exact_until(&mut BufReader::new(&server), &server, 100, start + Duration::from_millis(300));
+        let elapsed = start.elapsed();
+        assert_eq!(read, None);
+        assert!(elapsed < Duration::from_millis(800), "odbiór trwał {elapsed:?}");
+        writer.join().unwrap();
+
+        let (mut client, server) = pair();
+        client.write_all(b"12345").unwrap();
+        let read = read_exact_until(&mut BufReader::new(&server), &server, 5, Instant::now() + Duration::from_secs(5));
+        assert_eq!(read.as_deref(), Some(&b"12345"[..]));
     }
 }
