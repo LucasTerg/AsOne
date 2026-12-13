@@ -9,7 +9,7 @@ license.workspace = true
 [features]
 default = ["mozjpeg", "avif"]
 # Wczytywanie AVIF.
-avif = ["dep:avif-decode"]
+avif = ["dep:avif-decode", "dep:avif-parse"]
 # MozJPEG (biblioteka C, silnik ze Squoosh). Bez tej funkcji – i zawsze na wasm – używany jest
 # czysto rustowy `jpeg-encoder` (też Progressive JPEG z optymalizacją Huffmana, bez metadanych).
 mozjpeg = ["dep:mozjpeg"]
@@ -31,4 +31,6 @@ zip = { version = "9.7", default-features = false }
 # AVIF (czysty Rust: avif-decode = avif-parse + rav1d; w przeglądarce rav1d nie ma wątków).
 # avif-decode z łatką: rav1d bez asm (vendor/avif-decode/ASONE-PATCH.md).
 avif-decode = { version = "3", optional = true, default-features = false }
+# Wymiary z nagłówka AVIF przed dekodowaniem (limit pamięci); ta sama wersja, której używa avif-decode.
+avif-parse = { version = "2.1", optional = true }
 mozjpeg = { version = "0.10", default-features = false, features = ["parallel"], optional = true }
