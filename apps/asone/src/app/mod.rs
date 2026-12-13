@@ -1483,10 +1483,6 @@ fn should_clear_name_after_export(
     enabled && any_saved && all_ok && current_name == started_name && current_epoch == started_epoch
 }
 
-/// Czy nazwa z uruchomienia (`--name`, IPC) ma zastąpić bieżącą. Sama nazwa (bez ścieżek, np. z dodatku
-/// do przeglądarki) – tak. Zgłoszenie ze ścieżkami, z których żadna nie jest istniejącym obrazem, nie
-/// zmienia nazwy pracy nad zdjęciami otwartymi wcześniej.
-#[cfg(not(target_arch = "wasm32"))]
 /// Okno na wierzch po plikach z kolejnego uruchomienia albo z dodatku przeglądarki.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn bring_to_front(ctx: &egui::Context) {
@@ -1495,6 +1491,10 @@ fn bring_to_front(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
 }
 
+/// Czy nazwa z uruchomienia (`--name`, IPC) ma zastąpić bieżącą. Sama nazwa (bez ścieżek, np. z dodatku
+/// do przeglądarki) – tak. Zgłoszenie ze ścieżkami, z których żadna nie jest istniejącym obrazem, nie
+/// zmienia nazwy pracy nad zdjęciami otwartymi wcześniej.
+#[cfg(not(target_arch = "wasm32"))]
 fn launch_name_applies(paths_given: bool, files: &[PathBuf]) -> bool {
     !paths_given || files.iter().any(|f| f.is_file())
 }
