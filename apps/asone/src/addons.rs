@@ -368,8 +368,12 @@ impl Reply {
     }
 }
 
+/// `chrome-extension://<identyfikator>`, identyfikator z samych liter i cyfr (w Chrome 32 litery a–p). Klient spoza
+/// przeglądarki może wysłać dowolny nagłówek, a identyfikator trafia do okna zgody i na listę w Preferencjach.
 fn is_extension_origin(origin: &str) -> bool {
-    origin.starts_with("chrome-extension://")
+    origin
+        .strip_prefix("chrome-extension://")
+        .is_some_and(|id| (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 fn reason(status: u16) -> &'static str {
@@ -757,7 +761,7 @@ fn pair(body: &[u8], origin: &str, stream: &TcpStream, config: &Shared, ctx: &eg
         addon: text(&input.addon, 60),
         version: text(&input.version, 20),
         origin: origin.to_string(),
-        replaces: store.entries().unwrap_or_default().iter().any(|(_, entry)| entry.origin == origin),
+        replaces: store.entries().0.iter().any(|(_, entry)| entry.origin == origin),
     };
     let (answer_tx, answer_rx) = crossbeam_channel::bounded(1);
     let timeout = {
@@ -1056,25 +1060,43 @@ impl Store {
         self.paired_dir().join(format!("{id}.used"))
     }
 
-    /// Wpisy od najstarszego; uszkodzone pliki są pomijane. Brak katalogu (nic jeszcze nie połączono) to pusta
-    /// lista, inny błąd odczytu – błąd (Preferencje pokazują go zamiast „Brak połączonych dodatków”).
-    fn entries(&self) -> Result<Vec<(String, Entry)>, String> {
-        let dir = match std::fs::read_dir(self.paired_dir()) {
-            Ok(dir) => dir,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(format!("{}: {e}", self.paired_dir().display())),
+    /// Wpisy od najstarszego i pierwszy błąd odczytu: katalogu (wtedy bez wpisów) albo wpisu, którego nie da się
+    /// przeczytać (pozostałe są). Brak katalogu (nic jeszcze nie połączono) i wpis usunięty w międzyczasie to nie
+    /// błąd; wpis, który się czyta, ale nie jest poprawnym JSON-em, jest pomijany – jego tokenu i tak nie da się użyć.
+    fn entries(&self) -> (Vec<(String, Entry)>, Option<String>) {
+        let dir = self.paired_dir();
+        let items = match std::fs::read_dir(&dir) {
+            Ok(items) => items,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), None),
+            Err(e) => return (Vec::new(), Some(format!("{}: {e}", dir.display()))),
         };
-        let mut entries: Vec<(String, Entry)> = dir
-            .flatten()
-            .filter_map(|item| {
-                let name = item.file_name();
-                let id = name.to_str()?.strip_suffix(".json").filter(|id| valid_id(id))?.to_string();
-                let entry = serde_json::from_slice(&std::fs::read(item.path()).ok()?).ok()?;
-                Some((id, entry))
-            })
-            .collect();
-        entries.sort_by(|(a_id, a), (b_id, b)| a.added.cmp(&b.added).then_with(|| a_id.cmp(b_id)));
-        Ok(entries)
+        let mut entries = Vec::new();
+        let mut error = None;
+        for item in items {
+            let path = match item {
+                Ok(item) => item.path(),
+                Err(e) => {
+                    error.get_or_insert_with(|| format!("{}: {e}", dir.display()));
+                    continue;
+                }
+            };
+            let Some(id) = path.file_name().and_then(|name| name.to_str()?.strip_suffix(".json")).filter(|id| valid_id(id)) else {
+                continue;
+            };
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    if let Ok(entry) = serde_json::from_slice(&bytes) {
+                        entries.push((id.to_string(), entry));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    error.get_or_insert_with(|| format!("{}: {e}", path.display()));
+                }
+            }
+        }
+        entries.sort_by(|(a_id, a): &(String, Entry), (b_id, b)| a.added.cmp(&b.added).then_with(|| a_id.cmp(b_id)));
+        (entries, error)
     }
 
     /// Id dodatku z tym tokenem. Token działa tylko z `Origin` dodatku, który go dostał (GET z workera
@@ -1083,7 +1105,7 @@ impl Store {
         let hash = crate::mirror::sha256_hex(token.as_bytes());
         let paired = self
             .entries()
-            .unwrap_or_default()
+            .0
             .into_iter()
             .find(|(_, entry)| same_token(&hash, &entry.token_sha256) && origin.is_none_or(|origin| origin == entry.origin))
             .map(|(id, _)| id);
@@ -1092,10 +1114,7 @@ impl Store {
 
     /// Błąd odczytu katalogu połączeń nie ukrywa tokenu wklejonego ręcznie (osobny plik, działa dalej).
     fn list(&self) -> PairedList {
-        let (entries, error) = match self.entries() {
-            Ok(entries) => (entries, None),
-            Err(error) => (Vec::new(), Some(error)),
-        };
+        let (entries, error) = self.entries();
         let mut addons: Vec<PairedAddon> = entries
             .into_iter()
             .map(|(id, entry)| PairedAddon {
@@ -1125,8 +1144,13 @@ impl Store {
         let _adding = ADDING.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = self.paired_dir();
         create_private_dir(&dir)?;
-        let previous: Vec<String> =
-            self.entries()?.into_iter().filter(|(_, entry)| entry.origin == request.origin).map(|(id, _)| id).collect();
+        // Wpis, którego nie da się przeczytać, może być poprzednim połączeniem tego dodatku – bez niego nie wiadomo,
+        // który token unieważnić.
+        let (entries, error) = self.entries();
+        if let Some(error) = error {
+            return Err(error);
+        }
+        let previous: Vec<String> = entries.into_iter().filter(|(_, entry)| entry.origin == request.origin).map(|(id, _)| id).collect();
         let token = generate_token()?;
         let id = random_hex(8)?;
         let entry = Entry {
@@ -1141,9 +1165,12 @@ impl Store {
         write_private(&dir.join(format!("{id}.json")), &json)?;
         for other in previous {
             if let Err(e) = self.remove(&other) {
-                // Stary token dalej działa – nowy nie trafi do dodatku, więc i jego wpis znika.
-                let _ = self.remove(&id);
-                return Err(e);
+                // Stary token dalej działa – nowy nie trafi do dodatku, więc i jego wpis znika. Gdyby i to się nie
+                // udało, wpis zostaje na liście (jego tokenu nikt nie zna) – błąd mówi o tym, „Usuń” go sprząta.
+                return Err(match self.remove(&id) {
+                    Ok(()) => e,
+                    Err(undo) => format!("{e}; nie udało się też wycofać nowego wpisu: {undo}"),
+                });
             }
         }
         Ok(token)
@@ -1585,8 +1612,9 @@ mod tests {
         assert!(!same_token("", "abc"));
     }
 
-    /// Katalog połączeń bez prawa odczytu: lista ma błąd, a nie „brak dodatków”; token wklejony ręcznie (osobny
-    /// plik) dalej na niej jest i da się go usunąć; ponowne połączenie nie zapisuje drugiego tokenu obok starego.
+    /// Katalog połączeń albo jeden wpis bez prawa odczytu: lista ma błąd, a nie „brak dodatków”; token wklejony
+    /// ręcznie (osobny plik) dalej na niej jest i da się go usunąć; ponowne połączenie nie zapisuje drugiego tokenu
+    /// obok starego.
     #[cfg(unix)]
     #[test]
     fn blad_odczytu_listy() {
@@ -1612,6 +1640,22 @@ mod tests {
         assert_eq!(store.authorize(&legacy, None), None, "„Usuń” przy tokenie wklejonym ręcznie działa mimo błędu listy");
         std::fs::set_permissions(&addons, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(ok(store.list()).len(), 1, "nie przybył drugi wpis");
+        assert!(store.authorize(&old, Some(EXT)).is_some(), "stary token działa dalej");
+
+        // Nieczytelny pojedynczy wpis: może to być poprzednie połączenie tego dodatku.
+        let other = store.add(&PairRequest { origin: "chrome-extension://inny".into(), ..Default::default() }).unwrap();
+        let (id, _) = store.entries().0.into_iter().find(|(_, entry)| entry.origin == EXT).unwrap();
+        let file = addons.join(format!("{id}.json"));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&file).is_err() {
+            let list = store.list();
+            assert!(list.error.is_some(), "błąd odczytu wpisu widać w Preferencjach");
+            assert_eq!(list.addons.len(), 1, "pozostałe wpisy są na liście");
+            assert!(store.authorize(&other, None).is_some(), "pozostałe tokeny działają");
+            assert!(store.add(&request).is_err(), "bez tego wpisu nie wiadomo, który token unieważnić");
+        }
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(ok(store.list()).len(), 2, "nie przybył trzeci wpis");
         assert!(store.authorize(&old, Some(EXT)).is_some(), "stary token działa dalej");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1774,6 +1818,10 @@ mod tests {
         let browser = clean_label("X{version}", 40);
         assert_eq!(crate::prefs::addon_title(&browser, "1.2"), "X(version), dodatek 1.2");
         assert_eq!(crate::prefs::extension_id("chrome-extension://abcdef/"), "abcdef");
+        assert!(is_extension_origin("chrome-extension://abcdefghijklmnopabcdefghijklmnop"));
+        for origin in ["chrome-extension://", "chrome-extension://abc{ago}", "chrome-extension://abc/", "https://abc", "null"] {
+            assert!(!is_extension_origin(origin), "{origin}");
+        }
         assert!(valid_id("0123456789abcdef"));
         assert!(!valid_id("0123456789ABCDEF"));
         assert!(!valid_id("../../etc/passwd"));
