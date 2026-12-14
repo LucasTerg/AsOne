@@ -217,7 +217,7 @@ impl ReceiverState {
     /// Połączone dodatki – z dysku przy każdym wywołaniu (kilka małych plików), więc zmiany z innego okna
     /// też widać.
     pub fn paired(&self) -> Result<Vec<PairedAddon>, String> {
-        Ok(self.store()?.list())
+        self.store()?.list()
     }
 
     /// „Usuń”: token tego dodatku przestaje działać od razu – w nasłuchu tego i każdego innego okna.
@@ -718,7 +718,9 @@ fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Se
         return Reply::error(503, origin, error);
     }
     ctx.request_repaint();
-    lock(config).store.clone().touch(&id);
+    // Zapis czasu wysyłki poza blokadą konfiguracji (`sync_all` na wolnym dysku nie zatrzymuje okna).
+    let store = lock(config).store.clone();
+    store.touch(&id);
     let saved_text: Vec<String> = saved.iter().map(|p| p.display().to_string()).collect();
     Reply::json(200, origin, json!({ "ok": true, "name": (!name.is_empty()).then_some(name), "saved": saved_text, "count": saved.len() }))
 }
@@ -752,7 +754,7 @@ fn pair(body: &[u8], origin: &str, stream: &TcpStream, config: &Shared, ctx: &eg
         addon: text(&input.addon, 60),
         version: text(&input.version, 20),
         origin: origin.to_string(),
-        replaces: store.entries().iter().any(|(_, entry)| entry.origin == origin),
+        replaces: store.entries().unwrap_or_default().iter().any(|(_, entry)| entry.origin == origin),
     };
     let (answer_tx, answer_rx) = crossbeam_channel::bounded(1);
     let timeout = {
@@ -826,7 +828,16 @@ fn client_gone(stream: &TcpStream) -> bool {
 fn clean_label(raw: &str, max: usize) -> String {
     let hidden =
         |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
-    let text: String = raw.chars().map(|c| if hidden(c) { ' ' } else { c }).collect();
+    // Klamry jako nawiasy: tekst trafia do `t!`, który podstawia `{nazwa}` także we wstawionych już wartościach.
+    let text: String = raw
+        .chars()
+        .map(|c| match c {
+            '{' => '(',
+            '}' => ')',
+            c if hidden(c) => ' ',
+            c => c,
+        })
+        .collect();
     normalize_name(&text).chars().take(max).collect()
 }
 
@@ -1042,9 +1053,14 @@ impl Store {
         self.paired_dir().join(format!("{id}.used"))
     }
 
-    /// Wpisy od najstarszego; uszkodzone pliki są pomijane.
-    fn entries(&self) -> Vec<(String, Entry)> {
-        let Ok(dir) = std::fs::read_dir(self.paired_dir()) else { return Vec::new() };
+    /// Wpisy od najstarszego; uszkodzone pliki są pomijane. Brak katalogu (nic jeszcze nie połączono) to pusta
+    /// lista, inny błąd odczytu – błąd (Preferencje pokazują go zamiast „Brak połączonych dodatków”).
+    fn entries(&self) -> Result<Vec<(String, Entry)>, String> {
+        let dir = match std::fs::read_dir(self.paired_dir()) {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("{}: {e}", self.paired_dir().display())),
+        };
         let mut entries: Vec<(String, Entry)> = dir
             .flatten()
             .filter_map(|item| {
@@ -1055,7 +1071,7 @@ impl Store {
             })
             .collect();
         entries.sort_by(|(a_id, a), (b_id, b)| a.added.cmp(&b.added).then_with(|| a_id.cmp(b_id)));
-        entries
+        Ok(entries)
     }
 
     /// Id dodatku z tym tokenem. Token działa tylko z `Origin` dodatku, który go dostał (GET z workera
@@ -1064,15 +1080,16 @@ impl Store {
         let hash = crate::mirror::sha256_hex(token.as_bytes());
         let paired = self
             .entries()
+            .unwrap_or_default()
             .into_iter()
             .find(|(_, entry)| same_token(&hash, &entry.token_sha256) && origin.is_none_or(|origin| origin == entry.origin))
             .map(|(id, _)| id);
         paired.or_else(|| read_token(&self.legacy_file()).filter(|legacy| same_token(token, legacy)).map(|_| LEGACY_ID.to_string()))
     }
 
-    fn list(&self) -> Vec<PairedAddon> {
+    fn list(&self) -> Result<Vec<PairedAddon>, String> {
         let mut list: Vec<PairedAddon> = self
-            .entries()
+            .entries()?
             .into_iter()
             .map(|(id, entry)| PairedAddon {
                 last_used: self.last_used(&id),
@@ -1088,12 +1105,20 @@ impl Store {
         if read_token(&self.legacy_file()).is_some() {
             list.insert(0, PairedAddon { id: LEGACY_ID.into(), last_used: self.last_used(LEGACY_ID), legacy: true, ..Default::default() });
         }
-        list
+        Ok(list)
     }
 
     /// Nowy token dla dodatku z `request`; poprzednie połączenie tego samego dodatku przestaje działać
-    /// (dodatek trzyma jeden token).
+    /// (dodatek trzyma jeden token). Sukces tylko wtedy, gdy stary token na pewno już nie działa.
     fn add(&self, request: &PairRequest) -> Result<String, String> {
+        // Jedno dodawanie naraz (dwie zgody dla jednego dodatku tuż po sobie): odczyt poprzednich wpisów, zapis
+        // nowego i usunięcie poprzednich to jedna operacja – inaczej oba zapisy mogłyby usunąć się nawzajem.
+        static ADDING: Mutex<()> = Mutex::new(());
+        let _adding = ADDING.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = self.paired_dir();
+        create_private_dir(&dir)?;
+        let previous: Vec<String> =
+            self.entries()?.into_iter().filter(|(_, entry)| entry.origin == request.origin).map(|(id, _)| id).collect();
         let token = generate_token()?;
         let id = random_hex(8)?;
         let entry = Entry {
@@ -1104,13 +1129,13 @@ impl Store {
             version: request.version.clone(),
             added: unix_now(),
         };
-        let dir = self.paired_dir();
-        create_private_dir(&dir)?;
         let json = serde_json::to_vec_pretty(&entry).map_err(|e| e.to_string())?;
         write_private(&dir.join(format!("{id}.json")), &json)?;
-        for (other, entry) in self.entries() {
-            if other != id && entry.origin == request.origin {
-                let _ = self.remove(&other);
+        for other in previous {
+            if let Err(e) = self.remove(&other) {
+                // Stary token dalej działa – nowy nie trafi do dodatku, więc i jego wpis znika.
+                let _ = self.remove(&id);
+                return Err(e);
             }
         }
         Ok(token)
@@ -1546,6 +1571,29 @@ mod tests {
         assert!(!same_token("", "abc"));
     }
 
+    /// Katalog połączeń bez prawa odczytu: lista to błąd, nie „brak dodatków”, a ponowne połączenie nie zapisuje
+    /// drugiego tokenu obok starego.
+    #[cfg(unix)]
+    #[test]
+    fn blad_odczytu_listy() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("bez-odczytu");
+        let store = Store::new(dir.clone());
+        let request = PairRequest { origin: EXT.into(), ..Default::default() };
+        let old = store.add(&request).unwrap();
+        let addons = store.paired_dir();
+        std::fs::set_permissions(&addons, std::fs::Permissions::from_mode(0o300)).unwrap();
+        // Administrator (np. w kontenerze) czyta mimo braku prawa – wtedy nie ma czego sprawdzać.
+        if std::fs::read_dir(&addons).is_err() {
+            assert!(store.list().is_err(), "błąd odczytu to nie pusta lista");
+            assert!(store.add(&request).is_err(), "bez listy nie wiadomo, który token unieważnić");
+        }
+        std::fs::set_permissions(&addons, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(store.list().unwrap().len(), 1, "nie przybył drugi wpis");
+        assert!(store.authorize(&old, Some(EXT)).is_some(), "stary token działa dalej");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// „Usuń” w oknie bez nasłuchu (port ma inne okno) działa od razu w oknie, które nasłuchuje.
     #[test]
     fn usuniecie_z_innego_okna() {
@@ -1672,7 +1720,7 @@ mod tests {
         let (status, text) = waiting.join().unwrap();
         assert_eq!((status, body_json(&text)["code"].as_str()), (503, Some("stopped")), "{text}");
         assert_eq!(state.pending_pair(), None);
-        assert!(Store::new(dir.clone()).list().is_empty(), "bez zgody nic nie zapisano");
+        assert!(Store::new(dir.clone()).list().unwrap().is_empty(), "bez zgody nic nie zapisano");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1701,6 +1749,8 @@ mod tests {
     fn tekst_od_dodatku_do_okna() {
         assert_eq!(clean_label("  Brave\u{202e}  \n Beta\u{0}", 40), "Brave Beta");
         assert_eq!(clean_label(&"ą".repeat(50), 40).chars().count(), 40);
+        let browser = clean_label("X{version}", 40);
+        assert_eq!(crate::prefs::addon_title(&browser, "1.2"), "X(version), dodatek 1.2");
         assert_eq!(crate::prefs::extension_id("chrome-extension://abcdef/"), "abcdef");
         assert!(valid_id("0123456789abcdef"));
         assert!(!valid_id("0123456789ABCDEF"));

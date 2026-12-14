@@ -58,9 +58,10 @@ token. Połączone dodatki są na liście w Preferencjach, każdy z przyciskiem 
 | `POST /open` z `{"name": "…", "images": [{"filename": "…", "data_base64": "…"}]}` | `{"ok": true, "name": "…", "saved": ["…"], "count": N}` |
 
 Błąd: `{"ok": false, "error": "…"}` z kodem 400, 403, 404, 405, 408, 409, 411, 413, 429, 431, 500 albo
-503. Odpowiedzi `/pair` mają też pole `code`: `rejected` (403, „Odrzuć” w oknie), `busy` (409, okno
-pyta już o inny dodatek), `cooldown` (429, przez 30 s po „Odrzuć”), `timeout` (408, bez odpowiedzi
-przez 2 minuty) albo `stopped` (503, odbiór wyłączony). `/pair` czeka na decyzję w oknie – dodatek
+503. Wynik pytania w oknie `/pair` ma też pole `code`: `rejected` (403, „Odrzuć” w oknie), `busy` (409,
+okno pyta już o inny dodatek), `cooldown` (429, przez 30 s po „Odrzuć”), `timeout` (408, bez odpowiedzi
+przez 2 minuty) albo `stopped` (503, odbiór wyłączony). Inne błędy `/pair` (np. 413 dla treści ponad
+4 KiB, 400 dla złego JSON) mają tylko `ok` i `error`, bez `code`. `/pair` czeka na decyzję w oknie – dodatek
 wysyła je ze strony Opcji, bo okienko dodatku zamyka się, gdy AsOne wysuwa się na wierzch.
 
 - Zdjęcia zapisują się w folderze z Preferencji (domyślnie `Pobrane/AsOne`), w podfolderze z nazwy
@@ -78,8 +79,8 @@ wysyła je ze strony Opcji, bo okienko dodatku zamyka się, gdy AsOne wysuwa si�
 - `Host` musi być `127.0.0.1:47321` albo `localhost:47321`. `POST` i `OPTIONS` tylko z nagłówkiem
   `Origin: chrome-extension://…`; `GET` także bez `Origin` (worker dodatku go nie wysyła), ale nie ze
   strony WWW.
-- Limity: treść do 128 MiB z wymaganym `Content-Length`, do 100 zdjęć w zgłoszeniu, najwyżej
-  4 połączenia naraz, nagłówki i treść w 30 s łącznie. Zdjęcia tylko w formatach, które AsOne otwiera
+- Limity: treść `/open` do 128 MiB, `/pair` do 4 KiB, zawsze z wymaganym `Content-Length`; do 100 zdjęć
+  w zgłoszeniu, najwyżej 4 połączenia naraz, nagłówki i treść w 30 s łącznie. Zdjęcia tylko w formatach, które AsOne otwiera
   (JPEG, PNG, WebP, AVIF, TIFF, BMP – rozpoznawane po zawartości). Pliki nigdy nie są nadpisywane:
   przy powtórzonej nazwie powstaje `nazwa-2.jpg`.
 - Gdy port jest zajęty (działa mostek albo drugie okno AsOne), Preferencje pokazują „Port 47321 zajęty”,
