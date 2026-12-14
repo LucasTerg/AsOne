@@ -75,7 +75,9 @@ wysyła je ze strony Opcji, bo okienko dodatku zamyka się, gdy AsOne wysuwa si�
   i jeszcze raz przed zapisem zdjęć. Token wklejony ręcznie w AsOne 0.1.37 (plik `addons-token`) działa
   dalej i jest na liście jako „Token wklejony ręcznie”.
 - Parowanie: najwyżej jedno pytanie naraz, przerwa po „Odrzuć”, a zamknięcie Opcji dodatku (zerwane
-  połączenie) zamyka pytanie w oknie. Okno pokazuje przeglądarkę i wersję podane przez dodatek oraz
+  połączenie) zamyka pytanie w oknie. Ponowne połączenie zastępuje poprzednie połączenie tego samego dodatku
+  w tej samej przeglądarce (ten sam `Origin` i nazwa przeglądarki): dodatek ze sklepu Chrome ma ten sam
+  identyfikator w Chrome, Brave i innych przeglądarkach na Chromium, a każda z nich ma własne połączenie. Okno pokazuje przeglądarkę i wersję podane przez dodatek oraz
   identyfikator dodatku z nagłówka `Origin`.
 - `Host` musi być `127.0.0.1:47321` albo `localhost:47321`. `POST` i `OPTIONS` tylko z nagłówkiem
   `Origin: chrome-extension://<identyfikator>` (identyfikator z samych liter i cyfr) albo, z Firefoksa,

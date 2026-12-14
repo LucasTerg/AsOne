@@ -75,7 +75,7 @@ pub struct PairRequest {
     /// `chrome-extension://<identyfikator>` albo `moz-extension://<uuid>` – z nagłówka `Origin` (ustawia go
     /// przeglądarka, nie dodatek).
     pub origin: String,
-    /// Ten dodatek jest już połączony – nowe połączenie zastąpi poprzednie.
+    /// Ten dodatek jest już połączony w tej przeglądarce – nowe połączenie zastąpi poprzednie.
     pub replaces: bool,
 }
 
