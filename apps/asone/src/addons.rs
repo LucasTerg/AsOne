@@ -379,7 +379,7 @@ impl Reply {
 /// Pełne sekundy od `now` do `until`, w górę i co najmniej 1: dodatek odblokowuje „Połącz z AsOne” dopiero po
 /// przerwie.
 fn seconds_left(until: Instant, now: Instant) -> u64 {
-    let left = until.saturating_duration_since(now).as_millis().div_ceil(1000);
+    let left = until.saturating_duration_since(now).as_nanos().div_ceil(1_000_000_000);
     u64::try_from(left).unwrap_or(u64::MAX).max(1)
 }
 
@@ -1719,6 +1719,7 @@ mod tests {
         assert_eq!(seconds_left(now + ms(1500), now), 2);
         assert_eq!(seconds_left(now + ms(2000), now), 2);
         assert_eq!(seconds_left(now + ms(2001), now), 3);
+        assert_eq!(seconds_left(now + Duration::new(1, 1), now), 2, "nanosekunda ponad sekundę to już druga sekunda");
         assert_eq!(seconds_left(now + PAIR_COOLDOWN, now), PAIR_COOLDOWN.as_secs());
     }
 
