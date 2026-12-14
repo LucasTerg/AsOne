@@ -61,19 +61,119 @@ pub fn decode_avif(bytes: &[u8], max_alloc: u64) -> Result<RgbaImage, String> {
 /// zarezerwuje – plik deklarujący np. 65 536 × 65 536 px kończy się błędem zamiast próby zajęcia GB.
 #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
 fn check_avif_size(bytes: &[u8], max_alloc: u64) -> Result<(), String> {
-    let err = |e: &dyn std::fmt::Display| format!("Błąd dekodowania AVIF: {e}");
-    let avif = avif_parse::read_avif(&mut &bytes[..]).map_err(|e| err(&e))?;
-    let color = avif.primary_item_metadata().map_err(|e| err(&e))?;
-    let alpha = avif.alpha_item_metadata().map_err(|e| err(&e))?;
-    for meta in std::iter::once(&color).chain(alpha.as_ref()) {
-        let (w, h) = (meta.max_frame_width.get(), meta.max_frame_height.get());
-        // Obrazy 10/12-bitowe dekoder zwraca jako 16 bit na kanał (RGBA16: 8 B/px); wynik to RGBA8 (4 B/px).
-        let per_pixel = if meta.bit_depth > 8 { 8 } else { 4 };
+    let avif = avif_parse::read_avif(&mut &bytes[..]).map_err(|e| format!("Błąd dekodowania AVIF: {e}"))?;
+    let alpha = avif.alpha_item.as_deref();
+    for item in std::iter::once(&avif.primary_item[..]).chain(alpha) {
+        let (w, h, per_pixel) = avif_item_size(item, avif_parse::AV1Metadata::parse_av1_bitstream(item))?;
         if u64::from(w) * u64::from(h) * per_pixel > max_alloc {
             return Err(format!("Obraz za duży: {w} × {h} px"));
         }
     }
     Ok(())
+}
+
+/// Szerokość, wysokość i bajty na piksel obrazu z dekodera dla jednego obrazu AV1 (kolor albo alfa).
+/// Obrazy 10/12-bitowe dekoder zwraca jako 16 bit na kanał (RGBA16: 8 B/px), 8-bitowe jako RGBA8 (4 B/px).
+/// Nagłówka, którego avif-parse nie czyta (np. pełny nagłówek z `timing_info`, który dekoder obsługuje),
+/// wymiary z [`av1_max_frame_size`], a głębia bitowa nieznana – liczona jak 10/12 bit.
+#[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
+fn avif_item_size(item: &[u8], meta: avif_parse::Result<avif_parse::AV1Metadata>) -> Result<(u32, u32, u64), String> {
+    match meta {
+        Ok(meta) => Ok((meta.max_frame_width.get(), meta.max_frame_height.get(), if meta.bit_depth > 8 { 8 } else { 4 })),
+        Err(e) => av1_max_frame_size(item).map(|(w, h)| (w, h, 8)).ok_or_else(|| format!("Błąd dekodowania AVIF: {e}")),
+    }
+}
+
+/// Największy rozmiar klatki (`max_frame_width/height`) z nagłówka sekwencji AV1 w danych obrazu: także pełny
+/// nagłówek z `timing_info` i `decoder_model_info` (AV1, § 5.5). None – brak nagłówka albo ucięte dane.
+#[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
+fn av1_max_frame_size(mut data: &[u8]) -> Option<(u32, u32)> {
+    const OBU_SEQUENCE_HEADER: u8 = 1;
+    while let Some((&header, rest)) = data.split_first() {
+        let rest = if header & 0x04 != 0 { rest.get(1..)? } else { rest };
+        let (size, rest) = if header & 0x02 != 0 { leb128(rest)? } else { (rest.len(), rest) };
+        let payload = rest.get(..size)?;
+        if (header >> 3) & 0x0f == OBU_SEQUENCE_HEADER {
+            return sequence_header_frame_size(payload);
+        }
+        data = &rest[size..];
+    }
+    None
+}
+
+/// Rozmiar OBU (leb128, najwyżej 8 bajtów) i dane po nim.
+#[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
+fn leb128(data: &[u8]) -> Option<(usize, &[u8])> {
+    let mut value = 0u64;
+    for (i, &byte) in data.iter().take(8).enumerate() {
+        value |= u64::from(byte & 0x7f) << (7 * i);
+        if byte & 0x80 == 0 {
+            return Some((usize::try_from(value).ok()?, &data[i + 1..]));
+        }
+    }
+    None
+}
+
+#[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
+fn sequence_header_frame_size(data: &[u8]) -> Option<(u32, u32)> {
+    let mut pos = 0usize;
+    let mut bits = |n: u32| -> Option<u32> {
+        let mut value = 0u64;
+        for _ in 0..n {
+            let bit = (data.get(pos / 8)? >> (7 - pos % 8)) & 1;
+            value = value << 1 | u64::from(bit);
+            pos += 1;
+        }
+        u32::try_from(value).ok()
+    };
+    bits(4)?; // seq_profile, still_picture
+    if bits(1)? == 1 {
+        bits(5)?; // reduced_still_picture_header: seq_level_idx[0]
+    } else {
+        let mut buffer_delay_bits = 0;
+        let mut decoder_model = false;
+        if bits(1)? == 1 {
+            // timing_info: num_units_in_display_tick, time_scale, equal_picture_interval (+ uvlc)
+            bits(32)?;
+            bits(32)?;
+            if bits(1)? == 1 {
+                let mut leading_zeros = 0;
+                while bits(1)? == 0 {
+                    leading_zeros += 1;
+                }
+                if leading_zeros < 32 {
+                    bits(leading_zeros)?;
+                }
+            }
+            decoder_model = bits(1)? == 1;
+            if decoder_model {
+                // buffer_delay_length_minus_1, num_units_in_decoding_tick, buffer_removal_time_length_minus_1,
+                // frame_presentation_time_length_minus_1
+                buffer_delay_bits = bits(5)? + 1;
+                bits(32)?;
+                bits(10)?;
+            }
+        }
+        let initial_display_delay = bits(1)? == 1;
+        let operating_points = bits(5)? + 1;
+        for _ in 0..operating_points {
+            bits(12)?; // operating_point_idc
+            if bits(5)? > 7 {
+                bits(1)?; // seq_tier
+            }
+            if decoder_model && bits(1)? == 1 {
+                // operating_parameters_info: decoder_buffer_delay, encoder_buffer_delay, low_delay_mode_flag
+                bits(buffer_delay_bits)?;
+                bits(buffer_delay_bits)?;
+                bits(1)?;
+            }
+            if initial_display_delay && bits(1)? == 1 {
+                bits(4)?; // initial_display_delay_minus_1
+            }
+        }
+    }
+    let (width_bits, height_bits) = (bits(4)? + 1, bits(4)? + 1);
+    Some((bits(width_bits)? + 1, bits(height_bits)? + 1))
 }
 
 #[cfg(not(all(feature = "avif", not(target_arch = "wasm32"))))]
@@ -363,6 +463,79 @@ mod tests {
         if !cfg!(debug_assertions) {
             assert!(decode_bytes_limited(&bit8[..bit8.len() / 2], 64 << 20).is_err());
         }
+    }
+
+    /// Nagłówek sekwencji AV1 jako OBU z rozmiarem: bity pól, potem trailing_bits (1 i zera do pełnego bajtu).
+    #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
+    fn sequence_header_obu(fields: &[(u32, u64)]) -> Vec<u8> {
+        let mut bits: Vec<bool> = fields.iter().flat_map(|&(n, v)| (0..n).rev().map(move |i| v >> i & 1 == 1)).collect();
+        bits.push(true);
+        bits.resize(bits.len().div_ceil(8) * 8, false);
+        let payload: Vec<u8> = bits.chunks(8).map(|c| c.iter().fold(0u8, |b, &bit| b << 1 | u8::from(bit))).collect();
+        let mut obu = vec![1 << 3 | 0x02, payload.len() as u8];
+        obu.extend(payload);
+        obu
+    }
+
+    #[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
+    #[test]
+    fn avif_wymiary_z_pelnego_naglowka_av1() {
+        // Pliki testowe (zredukowany nagłówek): ten sam wynik co avif-parse.
+        for name in ["test-8bit.avif", "test-10bit.avif", "test-alpha.avif"] {
+            let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name)).unwrap();
+            let avif = avif_parse::read_avif(&mut &bytes[..]).unwrap();
+            assert_eq!(av1_max_frame_size(&avif.primary_item), Some((64, 48)), "{name}");
+        }
+        // Pełny nagłówek: timing_info (z equal_picture_interval), decoder_model_info, dwa punkty działania,
+        // initial_display_delay; 5000 × 3000 px. avif-parse go nie czyta, dekoder tak.
+        let delay = 10; // buffer_delay_length_minus_1 + 1
+        let fields = [
+            (3, 0),         // seq_profile
+            (1, 1),         // still_picture
+            (1, 0),         // reduced_still_picture_header
+            (1, 1),         // timing_info_present_flag
+            (32, 1),        // num_units_in_display_tick
+            (32, 25),       // time_scale
+            (1, 1),         // equal_picture_interval
+            (5, 0b00101),   // num_ticks_per_picture_minus_1 (uvlc: 2 zera, 1, 2 bity)
+            (1, 1),         // decoder_model_info_present_flag
+            (5, delay - 1), // buffer_delay_length_minus_1
+            (32, 1),        // num_units_in_decoding_tick
+            (5, 4),         // buffer_removal_time_length_minus_1
+            (5, 4),         // frame_presentation_time_length_minus_1
+            (1, 1),         // initial_display_delay_present_flag
+            (5, 1),         // operating_points_cnt_minus_1
+            (12, 0x101),    // operating_point_idc[0]
+            (5, 9),         // seq_level_idx[0] > 7
+            (1, 0),         // seq_tier[0]
+            (1, 1),         // decoder_model_present_for_this_op[0]
+            (delay as u32, 3),
+            (delay as u32, 4),
+            (1, 0), // low_delay_mode_flag
+            (1, 1), // initial_display_delay_present_for_this_op[0]
+            (4, 9), // initial_display_delay_minus_1[0]
+            (12, 0x102),
+            (5, 4),     // seq_level_idx[1]
+            (1, 0),     // decoder_model_present_for_this_op[1]
+            (1, 0),     // initial_display_delay_present_for_this_op[1]
+            (4, 12),    // frame_width_bits_minus_1
+            (4, 11),    // frame_height_bits_minus_1
+            (13, 4999), // max_frame_width_minus_1
+            (12, 2999), // max_frame_height_minus_1
+        ];
+        let obu = sequence_header_obu(&fields);
+        assert_eq!(av1_max_frame_size(&obu), Some((5000, 3000)));
+        // Kontrola limitu ma wymiary także wtedy, gdy avif-parse odmawia (avif-parse 2.1: „timing_info_present_flag”);
+        // głębia bitowa nieznana – 8 B/px.
+        let (w, h, _) = avif_item_size(&obu, avif_parse::AV1Metadata::parse_av1_bitstream(&obu)).unwrap();
+        assert_eq!((w, h), (5000, 3000));
+        let refused = || Err(avif_parse::Error::Unsupported("timing_info_present_flag"));
+        assert_eq!(avif_item_size(&obu, refused()), Ok((5000, 3000, 8)));
+        // Ucięty nagłówek albo brak nagłówka sekwencji: błąd, nie pominięcie kontroli.
+        let cut = &obu[..obu.len() - 3];
+        assert_eq!(av1_max_frame_size(cut), None);
+        assert_eq!(av1_max_frame_size(&[0x12, 0x00]), None);
+        assert!(avif_item_size(cut, refused()).is_err());
     }
     use super::*;
 
