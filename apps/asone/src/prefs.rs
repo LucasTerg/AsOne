@@ -52,8 +52,16 @@ pub struct AddonsView {
     /// Opcja w zastosowanych ustawieniach (szkic może się różnić do „Zastosuj”).
     pub enabled: bool,
     pub status: ReceiverStatus,
-    pub paired: Result<Vec<PairedAddon>, String>,
+    pub paired: PairedList,
     pub default_folder: String,
+}
+
+/// Lista w Preferencjach: połączone dodatki i błąd odczytu katalogu połączeń. Token wklejony ręcznie jest
+/// w osobnym pliku, więc widać go (i da się usunąć) także przy takim błędzie.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PairedList {
+    pub addons: Vec<PairedAddon>,
+    pub error: Option<String>,
 }
 
 /// Pytanie dodatku o połączenie z AsOne („Zezwól” / „Odrzuć” w oknie).
@@ -461,52 +469,46 @@ fn addons_page(ui: &mut Ui, s: &mut Settings, view: Option<&AddonsView>, result:
         });
         row(ui, t!("Połączone"), |ui| {
             ui.vertical(|ui| {
-                match &view.paired {
-                    Ok(list) if list.is_empty() => {
-                        ui.colored_label(pal.text_dim, t!("Brak połączonych dodatków."));
-                    }
-                    Ok(list) => {
-                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                        for addon in list {
-                            // Identyfikatory przycisków z id dodatku, nie z miejsca na liście: „Usuń” trafia w dodatek,
-                            // przy którym zaczęło się kliknięcie, także gdy lista zmieni się w jego trakcie.
-                            ui.push_id(&addon.id, |ui| {
-                                ui.horizontal(|ui| {
-                                    let title = if addon.legacy {
-                                        t!("Token wklejony ręcznie").to_string()
-                                    } else {
-                                        addon_title(&addon.browser, &addon.version)
-                                    };
-                                    let label = ui.label(title);
-                                    if !addon.legacy {
-                                        label.on_hover_text(t!(
-                                            "{addon}\nIdentyfikator: {id}\nPołączono {ago}",
-                                            addon = addon.addon,
-                                            id = extension_id(&addon.origin),
-                                            ago = time_ago(now, addon.added)
-                                        ));
-                                    }
-                                    let used = match addon.last_used {
-                                        Some(at) => t!("ostatnio wysłał {ago}", ago = time_ago(now, at)),
-                                        None => t!("jeszcze nic nie wysłał").to_string(),
-                                    };
-                                    ui.colored_label(pal.text_dim, used);
-                                    if ui
-                                        .small_button(t!("Usuń"))
-                                        .on_hover_text(t!(
-                                            "Dodatek przestaje działać od razu – żeby znowu wysyłać zdjęcia, połącz go ponownie."
-                                        ))
-                                        .clicked()
-                                    {
-                                        result.remove_addon = Some(addon.id.clone());
-                                    }
-                                });
-                            });
-                        }
-                    }
-                    Err(e) => {
-                        ui.colored_label(pal.warning, t!("Nie udało się odczytać listy: {e}", e = e));
-                    }
+                let paired = &view.paired;
+                if let Some(e) = &paired.error {
+                    ui.colored_label(pal.warning, t!("Nie udało się odczytać listy: {e}", e = e));
+                } else if paired.addons.is_empty() {
+                    ui.colored_label(pal.text_dim, t!("Brak połączonych dodatków."));
+                }
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                for addon in &paired.addons {
+                    // Identyfikatory przycisków z id dodatku, nie z miejsca na liście: „Usuń” trafia w dodatek,
+                    // przy którym zaczęło się kliknięcie, także gdy lista zmieni się w jego trakcie.
+                    ui.push_id(&addon.id, |ui| {
+                        ui.horizontal(|ui| {
+                            let title = if addon.legacy {
+                                t!("Token wklejony ręcznie").to_string()
+                            } else {
+                                addon_title(&addon.browser, &addon.version)
+                            };
+                            let label = ui.label(title);
+                            if !addon.legacy {
+                                label.on_hover_text(t!(
+                                    "{addon}\nIdentyfikator: {id}\nPołączono {ago}",
+                                    addon = addon.addon,
+                                    id = extension_id(&addon.origin),
+                                    ago = time_ago(now, addon.added)
+                                ));
+                            }
+                            let used = match addon.last_used {
+                                Some(at) => t!("ostatnio wysłał {ago}", ago = time_ago(now, at)),
+                                None => t!("jeszcze nic nie wysłał").to_string(),
+                            };
+                            ui.colored_label(pal.text_dim, used);
+                            if ui
+                                .small_button(t!("Usuń"))
+                                .on_hover_text(t!("Dodatek przestaje działać od razu – żeby znowu wysyłać zdjęcia, połącz go ponownie."))
+                                .clicked()
+                            {
+                                result.remove_addon = Some(addon.id.clone());
+                            }
+                        });
+                    });
                 }
                 ui.small(t!("W Opcjach dodatku kliknij „Połącz z AsOne” – AsOne zapyta o zgodę."));
             });

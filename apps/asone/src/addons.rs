@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::LaunchArgs;
-use crate::prefs::{PairRequest, PairedAddon, ReceiverStatus};
+use crate::prefs::{PairRequest, PairedAddon, PairedList, ReceiverStatus};
 
 /// Port mostka `asone-bridge` – ten sam, więc dodatek nie wymaga zmiany adresu.
 pub const PORT: u16 = 47321;
@@ -216,8 +216,11 @@ impl ReceiverState {
 
     /// Połączone dodatki – z dysku przy każdym wywołaniu (kilka małych plików), więc zmiany z innego okna
     /// też widać.
-    pub fn paired(&self) -> Result<Vec<PairedAddon>, String> {
-        self.store()?.list()
+    pub fn paired(&self) -> PairedList {
+        match self.store() {
+            Ok(store) => store.list(),
+            Err(error) => PairedList { addons: Vec::new(), error: Some(error) },
+        }
     }
 
     /// „Usuń”: token tego dodatku przestaje działać od razu – w nasłuchu tego i każdego innego okna.
@@ -1087,9 +1090,13 @@ impl Store {
         paired.or_else(|| read_token(&self.legacy_file()).filter(|legacy| same_token(token, legacy)).map(|_| LEGACY_ID.to_string()))
     }
 
-    fn list(&self) -> Result<Vec<PairedAddon>, String> {
-        let mut list: Vec<PairedAddon> = self
-            .entries()?
+    /// Błąd odczytu katalogu połączeń nie ukrywa tokenu wklejonego ręcznie (osobny plik, działa dalej).
+    fn list(&self) -> PairedList {
+        let (entries, error) = match self.entries() {
+            Ok(entries) => (entries, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        let mut addons: Vec<PairedAddon> = entries
             .into_iter()
             .map(|(id, entry)| PairedAddon {
                 last_used: self.last_used(&id),
@@ -1103,9 +1110,10 @@ impl Store {
             })
             .collect();
         if read_token(&self.legacy_file()).is_some() {
-            list.insert(0, PairedAddon { id: LEGACY_ID.into(), last_used: self.last_used(LEGACY_ID), legacy: true, ..Default::default() });
+            addons
+                .insert(0, PairedAddon { id: LEGACY_ID.into(), last_used: self.last_used(LEGACY_ID), legacy: true, ..Default::default() });
         }
-        Ok(list)
+        PairedList { addons, error }
     }
 
     /// Nowy token dla dodatku z `request`; poprzednie połączenie tego samego dodatku przestaje działać
@@ -1274,6 +1282,12 @@ mod tests {
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89";
     const JPEG: &[u8] = b"\xff\xd8\xff\xe0\0\x10JFIF\0";
 
+    /// Lista bez błędu odczytu.
+    fn ok(list: PairedList) -> Vec<PairedAddon> {
+        assert_eq!(list.error, None);
+        list.addons
+    }
+
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("asone-addons-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1419,7 +1433,7 @@ mod tests {
         let dir = temp_dir("odbior");
         let (mut state, port, token) = receiver(&dir);
         assert!(token.len() >= 32);
-        let list = state.paired().unwrap();
+        let list = ok(state.paired());
         assert_eq!(list.len(), 1);
         assert_eq!((list[0].browser.as_str(), list[0].origin.as_str(), list[0].last_used), ("Testowa", EXT, None));
         #[cfg(unix)]
@@ -1455,7 +1469,7 @@ mod tests {
 
         let launch = state.try_recv().expect("zgłoszenie w kolejce okna");
         assert_eq!(launch.name.as_deref(), Some("Kubek ASONE Classic"));
-        assert!(state.paired().unwrap()[0].last_used.is_some(), "ostatnia wysyłka na liście");
+        assert!(ok(state.paired())[0].last_used.is_some(), "ostatnia wysyłka na liście");
         let folder = dir.join("zdjecia").canonicalize().unwrap().join("Kubek-ASONE-Classic");
         assert_eq!(launch.paths, vec![folder.join("kubek.png"), folder.join("kubek-2.png"), folder.join("image.jpg")]);
         assert_eq!(std::fs::read(&launch.paths[0]).unwrap(), PNG);
@@ -1471,10 +1485,10 @@ mod tests {
         assert_eq!(state.try_recv(), None);
 
         // „Usuń”: token przestaje działać od razu.
-        let id = state.paired().unwrap()[0].id.clone();
+        let id = ok(state.paired())[0].id.clone();
         state.remove_paired(&id).unwrap();
         assert_eq!(get(port, &format!("127.0.0.1:{port}"), &token, None).0, 403);
-        assert!(state.paired().unwrap().is_empty());
+        assert!(ok(state.paired()).is_empty());
         assert!(!dir.join(PAIRED_DIR).join(format!("{id}.used")).exists());
 
         // Wyłączenie zwalnia port.
@@ -1571,8 +1585,8 @@ mod tests {
         assert!(!same_token("", "abc"));
     }
 
-    /// Katalog połączeń bez prawa odczytu: lista to błąd, nie „brak dodatków”, a ponowne połączenie nie zapisuje
-    /// drugiego tokenu obok starego.
+    /// Katalog połączeń bez prawa odczytu: lista ma błąd, a nie „brak dodatków”; token wklejony ręcznie (osobny
+    /// plik) dalej na niej jest i da się go usunąć; ponowne połączenie nie zapisuje drugiego tokenu obok starego.
     #[cfg(unix)]
     #[test]
     fn blad_odczytu_listy() {
@@ -1581,15 +1595,23 @@ mod tests {
         let store = Store::new(dir.clone());
         let request = PairRequest { origin: EXT.into(), ..Default::default() };
         let old = store.add(&request).unwrap();
+        let legacy = generate_token().unwrap();
+        std::fs::write(store.legacy_file(), format!("{legacy}\n")).unwrap();
         let addons = store.paired_dir();
         std::fs::set_permissions(&addons, std::fs::Permissions::from_mode(0o300)).unwrap();
         // Administrator (np. w kontenerze) czyta mimo braku prawa – wtedy nie ma czego sprawdzać.
         if std::fs::read_dir(&addons).is_err() {
-            assert!(store.list().is_err(), "błąd odczytu to nie pusta lista");
+            let list = store.list();
+            assert!(list.error.is_some(), "błąd odczytu to nie pusta lista");
+            let ids: Vec<_> = list.addons.iter().map(|a| a.id.as_str()).collect();
+            assert_eq!(ids, [LEGACY_ID], "token wklejony ręcznie dalej na liście");
             assert!(store.add(&request).is_err(), "bez listy nie wiadomo, który token unieważnić");
         }
+        assert_eq!(store.authorize(&legacy, None).as_deref(), Some(LEGACY_ID));
+        store.remove(LEGACY_ID).unwrap();
+        assert_eq!(store.authorize(&legacy, None), None, "„Usuń” przy tokenie wklejonym ręcznie działa mimo błędu listy");
         std::fs::set_permissions(&addons, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(store.list().unwrap().len(), 1, "nie przybył drugi wpis");
+        assert_eq!(ok(store.list()).len(), 1, "nie przybył drugi wpis");
         assert!(store.authorize(&old, Some(EXT)).is_some(), "stary token działa dalej");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1600,17 +1622,17 @@ mod tests {
         let dir = temp_dir("dwa-okna");
         let (mut state, port, token) = receiver(&dir);
         let other = ReceiverState::with(port, Some(Store::new(dir.clone())));
-        let id = other.paired().unwrap()[0].id.clone();
+        let id = ok(other.paired())[0].id.clone();
         let host = format!("127.0.0.1:{port}");
         assert_eq!(get(port, &host, &token, None).0, 200);
         other.remove_paired(&id).unwrap();
         assert_eq!(get(port, &host, &token, None).0, 403);
-        assert!(state.paired().unwrap().is_empty(), "okno z nasłuchem nie pokazuje usuniętego");
+        assert!(ok(state.paired()).is_empty(), "okno z nasłuchem nie pokazuje usuniętego");
 
         // Zgłoszenie przyjęte przed usunięciem dodatku, które kończy odbiór treści już po nim: bez zapisu.
         let token = Store::new(dir.clone()).add(&PairRequest { origin: EXT.into(), ..Default::default() }).unwrap();
         let config = state.server.as_ref().unwrap().config.clone();
-        let id = other.paired().unwrap()[0].id.clone();
+        let id = ok(other.paired())[0].id.clone();
         other.remove_paired(&id).unwrap();
         let body = json!({ "name": "x", "images": [{ "data_base64": b64(PNG) }] }).to_string();
         let reply = open(body.as_bytes(), &token, Some(EXT), &config, &state.tx, &egui::Context::default());
@@ -1650,7 +1672,7 @@ mod tests {
         assert_eq!(get(port, &host, &token, Some(EXT)).0, 403, "token innego dodatku");
         assert_eq!(post(port, &token, Some(BRAVE), r#"{"name":"Z Brave"}"#).0, 200);
         assert_eq!(state.try_recv().and_then(|l| l.name).as_deref(), Some("Z Brave"));
-        let list = state.paired().unwrap();
+        let list = ok(state.paired());
         let mut browsers: Vec<_> = list.iter().map(|a| a.browser.as_str()).collect();
         browsers.sort_unstable();
         assert_eq!(browsers, ["Brave", "Testowa"]);
@@ -1677,7 +1699,7 @@ mod tests {
         let fresh = body_json(&text)["token"].as_str().unwrap().to_string();
         assert_eq!(get(port, &host, &token, None).0, 403, "stary token tego dodatku nie działa");
         assert_eq!(get(port, &host, &fresh, None).0, 200);
-        assert_eq!(state.paired().unwrap().len(), 2);
+        assert_eq!(ok(state.paired()).len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1720,7 +1742,7 @@ mod tests {
         let (status, text) = waiting.join().unwrap();
         assert_eq!((status, body_json(&text)["code"].as_str()), (503, Some("stopped")), "{text}");
         assert_eq!(state.pending_pair(), None);
-        assert!(Store::new(dir.clone()).list().unwrap().is_empty(), "bez zgody nic nie zapisano");
+        assert!(ok(Store::new(dir.clone()).list()).is_empty(), "bez zgody nic nie zapisano");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1735,7 +1757,7 @@ mod tests {
         assert_eq!(get(port, &host, &legacy, None).0, 200);
         assert_eq!(post(port, &legacy, Some("chrome-extension://dowolny"), r#"{"name":"Ręcznie"}"#).0, 200);
         assert_eq!(state.try_recv().and_then(|l| l.name).as_deref(), Some("Ręcznie"));
-        let list = state.paired().unwrap();
+        let list = ok(state.paired());
         assert_eq!(list.iter().map(|a| (a.id.as_str(), a.legacy)).collect::<Vec<_>>()[0], (LEGACY_ID, true));
         assert!(list[0].last_used.is_some());
         state.remove_paired(LEGACY_ID).unwrap();
