@@ -468,35 +468,39 @@ fn addons_page(ui: &mut Ui, s: &mut Settings, view: Option<&AddonsView>, result:
                     Ok(list) => {
                         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                         for addon in list {
-                            ui.horizontal(|ui| {
-                                let title = if addon.legacy {
-                                    t!("Token wklejony ręcznie").to_string()
-                                } else {
-                                    addon_title(&addon.browser, &addon.version)
-                                };
-                                let label = ui.label(title);
-                                if !addon.legacy {
-                                    label.on_hover_text(t!(
-                                        "{addon}\nIdentyfikator: {id}\nPołączono {ago}",
-                                        addon = addon.addon,
-                                        id = extension_id(&addon.origin),
-                                        ago = time_ago(now, addon.added)
-                                    ));
-                                }
-                                let used = match addon.last_used {
-                                    Some(at) => t!("ostatnio wysłał {ago}", ago = time_ago(now, at)),
-                                    None => t!("jeszcze nic nie wysłał").to_string(),
-                                };
-                                ui.colored_label(pal.text_dim, used);
-                                if ui
-                                    .small_button(t!("Usuń"))
-                                    .on_hover_text(t!(
-                                        "Dodatek przestaje działać od razu – żeby znowu wysyłać zdjęcia, połącz go ponownie."
-                                    ))
-                                    .clicked()
-                                {
-                                    result.remove_addon = Some(addon.id.clone());
-                                }
+                            // Identyfikatory przycisków z id dodatku, nie z miejsca na liście: „Usuń” trafia w dodatek,
+                            // przy którym zaczęło się kliknięcie, także gdy lista zmieni się w jego trakcie.
+                            ui.push_id(&addon.id, |ui| {
+                                ui.horizontal(|ui| {
+                                    let title = if addon.legacy {
+                                        t!("Token wklejony ręcznie").to_string()
+                                    } else {
+                                        addon_title(&addon.browser, &addon.version)
+                                    };
+                                    let label = ui.label(title);
+                                    if !addon.legacy {
+                                        label.on_hover_text(t!(
+                                            "{addon}\nIdentyfikator: {id}\nPołączono {ago}",
+                                            addon = addon.addon,
+                                            id = extension_id(&addon.origin),
+                                            ago = time_ago(now, addon.added)
+                                        ));
+                                    }
+                                    let used = match addon.last_used {
+                                        Some(at) => t!("ostatnio wysłał {ago}", ago = time_ago(now, at)),
+                                        None => t!("jeszcze nic nie wysłał").to_string(),
+                                    };
+                                    ui.colored_label(pal.text_dim, used);
+                                    if ui
+                                        .small_button(t!("Usuń"))
+                                        .on_hover_text(t!(
+                                            "Dodatek przestaje działać od razu – żeby znowu wysyłać zdjęcia, połącz go ponownie."
+                                        ))
+                                        .clicked()
+                                    {
+                                        result.remove_addon = Some(addon.id.clone());
+                                    }
+                                });
                             });
                         }
                     }
