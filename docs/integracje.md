@@ -78,8 +78,10 @@ wysyła je ze strony Opcji, bo okienko dodatku zamyka się, gdy AsOne wysuwa si�
   połączenie) zamyka pytanie w oknie. Okno pokazuje przeglądarkę i wersję podane przez dodatek oraz
   identyfikator dodatku z nagłówka `Origin`.
 - `Host` musi być `127.0.0.1:47321` albo `localhost:47321`. `POST` i `OPTIONS` tylko z nagłówkiem
-  `Origin: chrome-extension://<identyfikator>` (identyfikator z samych liter i cyfr); `GET` także bez `Origin`
-  (worker dodatku go nie wysyła), ale nie ze strony WWW.
+  `Origin: chrome-extension://<identyfikator>` (identyfikator z samych liter i cyfr) albo, z Firefoksa,
+  `Origin: moz-extension://<uuid>`; `GET` także bez `Origin` (worker dodatku go nie wysyła), ale nie ze strony WWW.
+  Firefox losuje UUID przy każdej instalacji dodatku, więc po ponownej instalacji dodatek trzeba połączyć
+  od nowa.
 - Limity: treść `/open` do 128 MiB, `/pair` do 4 KiB, zawsze z wymaganym `Content-Length`; do 100 zdjęć
   w zgłoszeniu, najwyżej 4 połączenia naraz, nagłówki i treść w 30 s łącznie. Zdjęcia tylko w formatach, które AsOne otwiera
   (JPEG, PNG, WebP, AVIF, TIFF, BMP – rozpoznawane po zawartości). Pliki nigdy nie są nadpisywane:

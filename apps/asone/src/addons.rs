@@ -19,8 +19,8 @@
 //!   dodatku (zerwane połączenie) zamyka pytanie w oknie;
 //! - `Host` tylko `127.0.0.1:47321` albo `localhost:47321` – strona WWW nie dotrze tu przez własną domenę
 //!   (DNS rebinding);
-//! - `Origin`: POST i OPTIONS tylko z `chrome-extension://…`; GET także bez nagłówka (worker dodatku go
-//!   nie wysyła), ale nigdy ze strony WWW;
+//! - `Origin`: POST i OPTIONS tylko z `chrome-extension://…` albo (Firefox) `moz-extension://<uuid>`; GET także bez
+//!   nagłówka (worker dodatku go nie wysyła), ale nigdy ze strony WWW;
 //! - limity: nagłówki do 16 KiB w 30 s łącznie, treść do 128 MiB z wymaganym `Content-Length` (czytana
 //!   dopiero po sprawdzeniu tokenu) w 30 s łącznie, do 100 zdjęć, najwyżej 4 połączenia naraz;
 //! - zdjęcie musi mieć format, który AsOne otwiera (rozpoznany po zawartości); nazwy pliku i folderu bez
@@ -383,12 +383,23 @@ fn seconds_left(until: Instant, now: Instant) -> u64 {
     u64::try_from(left).unwrap_or(u64::MAX).max(1)
 }
 
-/// `chrome-extension://<identyfikator>`, identyfikator z samych liter i cyfr (w Chrome 32 litery a–p). Klient spoza
-/// przeglądarki może wysłać dowolny nagłówek, a identyfikator trafia do okna zgody i na listę w Preferencjach.
+/// `chrome-extension://<identyfikator>`, identyfikator z samych liter i cyfr (w Chrome 32 litery a–p), albo
+/// `moz-extension://<uuid>` – Firefox losuje UUID przy instalacji dodatku. Klient spoza przeglądarki może wysłać
+/// dowolny nagłówek, a identyfikator trafia do okna zgody i na listę w Preferencjach.
 fn is_extension_origin(origin: &str) -> bool {
-    origin
-        .strip_prefix("chrome-extension://")
-        .is_some_and(|id| (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+    if let Some(id) = origin.strip_prefix("chrome-extension://") {
+        return (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric());
+    }
+    origin.strip_prefix("moz-extension://").is_some_and(is_uuid)
+}
+
+/// UUID tak, jak zapisuje go adres: 8-4-4-4-12 cyfr szesnastkowych, małymi literami.
+fn is_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        })
 }
 
 fn reason(status: u16) -> &'static str {
@@ -1793,6 +1804,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Firefox: `Origin: moz-extension://<uuid>` przy preflighcie, parowaniu, teście połączenia i wysyłce. UUID jest
+    /// losowany przy instalacji – po ponownej instalacji stary token nie działa.
+    #[test]
+    fn dodatek_z_firefoksa() {
+        let dir = temp_dir("firefox");
+        let (mut state, port, _) = receiver(&dir);
+        let host = format!("127.0.0.1:{port}");
+        const FIREFOX: &str = "moz-extension://1b2c3d4e-5f60-4a1b-8c2d-3e4f5a6b7c8d";
+
+        let (status, text) = send(port, format!("OPTIONS /pair HTTP/1.1\r\nHost: {host}\r\nOrigin: {FIREFOX}\r\n\r\n").as_bytes());
+        assert_eq!(status, 204, "{text}");
+        assert!(text.contains(&format!("Access-Control-Allow-Origin: {FIREFOX}")), "{text}");
+        let first = send_waiting(port, pair_raw(port, FIREFOX, r#"{"browser":"Firefox","addon":"AsOne","version":"0.2.0"}"#));
+        let request = wait_pending(&state, None);
+        assert_eq!((request.browser.as_str(), request.origin.as_str()), ("Firefox", FIREFOX));
+        state.answer_pair(request.id, true);
+        let (status, text) = first.join().unwrap();
+        assert_eq!(status, 200, "{text}");
+        let token = body_json(&text)["token"].as_str().unwrap().to_string();
+
+        assert_eq!(get(port, &host, &token, Some(FIREFOX)).0, 200);
+        assert_eq!(post(port, &token, Some(FIREFOX), r#"{"name":"Z Firefoksa"}"#).0, 200);
+        assert_eq!(state.try_recv().and_then(|l| l.name).as_deref(), Some("Z Firefoksa"));
+        let reinstalled = "moz-extension://00000000-0000-4000-8000-000000000000";
+        assert_eq!(get(port, &host, &token, Some(reinstalled)).0, 403, "inny UUID to inny dodatek");
+        let (status, text) =
+            send(port, format!("OPTIONS /pair HTTP/1.1\r\nHost: {host}\r\nOrigin: moz-extension://zly\r\n\r\n").as_bytes());
+        assert_eq!(status, 403, "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Pytanie bez odpowiedzi wygasa, zamknięte Opcje dodatku je zamykają, a wyłączenie odbioru kończy je
     /// odmową. Strona WWW nie może zapytać.
     #[test]
@@ -1865,7 +1907,26 @@ mod tests {
         assert_eq!(crate::prefs::addon_title(&browser, "1.2"), "X(version), dodatek 1.2");
         assert_eq!(crate::prefs::extension_id("chrome-extension://abcdef/"), "abcdef");
         assert!(is_extension_origin("chrome-extension://abcdefghijklmnopabcdefghijklmnop"));
-        for origin in ["chrome-extension://", "chrome-extension://abc{ago}", "chrome-extension://abc/", "https://abc", "null"] {
+        assert!(is_extension_origin("moz-extension://1b2c3d4e-5f60-4a1b-8c2d-3e4f5a6b7c8d"));
+        assert_eq!(
+            crate::prefs::extension_id("moz-extension://1b2c3d4e-5f60-4a1b-8c2d-3e4f5a6b7c8d"),
+            "1b2c3d4e-5f60-4a1b-8c2d-3e4f5a6b7c8d"
+        );
+        for origin in [
+            "chrome-extension://",
+            "chrome-extension://abc{ago}",
+            "chrome-extension://abc/",
+            "chrome-extension://1b2c3d4e-5f60-4a1b-8c2d-3e4f5a6b7c8d",
+            "https://abc",
+            "null",
+            "moz-extension://",
+            "moz-extension://abcdef",
+            "moz-extension://1B2C3D4E-5F60-4A1B-8C2D-3E4F5A6B7C8D",
+            "moz-extension://1b2c3d4e-5f60-4a1b-8c2d-3e4f5a6b7c8d/",
+            "moz-extension://1b2c3d4e05f60-4a1b-8c2d-3e4f5a6b7c8d",
+            "moz-extension://1b2c3d4e-5f60-4a1b-8c2d-3e4f5a6b7c8g",
+            "moz-extension://1b2c3d4e-5f60-4a1b-8c2d-3e4f5a6b7c8dd",
+        ] {
             assert!(!is_extension_origin(origin), "{origin}");
         }
         assert!(valid_id("0123456789abcdef"));
