@@ -781,13 +781,14 @@ fn pair(body: &[u8], origin: &str, stream: &TcpStream, config: &Shared, ctx: &eg
     };
     let text = |value: &Option<Value>, max: usize| value.as_ref().and_then(Value::as_str).map(|s| clean_label(s, max)).unwrap_or_default();
     let store = lock(config).store.clone();
+    let browser = text(&input.browser, 40);
     let mut request = PairRequest {
         id: 0,
-        browser: text(&input.browser, 40),
+        replaces: store.entries().0.iter().any(|(_, entry)| entry.same_addon(origin, &browser)),
+        browser,
         addon: text(&input.addon, 60),
         version: text(&input.version, 20),
         origin: origin.to_string(),
-        replaces: store.entries().0.iter().any(|(_, entry)| entry.origin == origin),
     };
     let (answer_tx, answer_rx) = crossbeam_channel::bounded(1);
     let timeout = {
@@ -1076,6 +1077,15 @@ struct Entry {
     added: u64,
 }
 
+impl Entry {
+    /// Ten sam dodatek w tej samej przeglądarce: ten sam `Origin` i nazwa przeglądarki. Dodatek ze sklepu Chrome
+    /// (albo rozpakowany z jednego folderu) ma ten sam identyfikator w Chrome, Brave i innych przeglądarkach
+    /// na Chromium – bez nazwy przeglądarki połączenie w Chrome odcięłoby Brave.
+    fn same_addon(&self, origin: &str, browser: &str) -> bool {
+        self.origin == origin && self.browser == browser
+    }
+}
+
 impl Store {
     fn new(dir: PathBuf) -> Self {
         Self { dir }
@@ -1168,8 +1178,8 @@ impl Store {
         PairedList { addons, error }
     }
 
-    /// Nowy token dla dodatku z `request`; poprzednie połączenie tego samego dodatku przestaje działać
-    /// (dodatek trzyma jeden token). Sukces tylko wtedy, gdy stary token na pewno już nie działa.
+    /// Nowy token dla dodatku z `request`; poprzednie połączenie tego samego dodatku w tej samej przeglądarce
+    /// przestaje działać (dodatek trzyma jeden token, [`Entry::same_addon`]). Sukces tylko wtedy, gdy stary token na pewno już nie działa.
     fn add(&self, request: &PairRequest) -> Result<String, String> {
         // Jedno dodawanie naraz (dwie zgody dla jednego dodatku tuż po sobie): odczyt poprzednich wpisów, zapis
         // nowego i usunięcie poprzednich to jedna operacja – inaczej oba zapisy mogłyby usunąć się nawzajem.
@@ -1183,7 +1193,8 @@ impl Store {
         if let Some(error) = error {
             return Err(error);
         }
-        let previous: Vec<String> = entries.into_iter().filter(|(_, entry)| entry.origin == request.origin).map(|(id, _)| id).collect();
+        let previous: Vec<String> =
+            entries.into_iter().filter(|(_, entry)| entry.same_addon(&request.origin, &request.browser)).map(|(id, _)| id).collect();
         let token = generate_token()?;
         let id = random_hex(8)?;
         let entry = Entry {
@@ -1801,6 +1812,44 @@ mod tests {
         assert_eq!(get(port, &host, &token, None).0, 403, "stary token tego dodatku nie działa");
         assert_eq!(get(port, &host, &fresh, None).0, 200);
         assert_eq!(ok(state.paired()).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dodatek ze sklepu Chrome ma ten sam identyfikator w Chrome i w Brave: połączenie w jednej przeglądarce nie
+    /// odcina drugiej, a ponowne połączenie zastępuje tylko połączenie tej samej przeglądarki.
+    #[test]
+    fn ten_sam_dodatek_w_dwoch_przegladarkach() {
+        let dir = temp_dir("dwie-przegladarki");
+        let (state, port, _) = receiver(&dir);
+        let host = format!("127.0.0.1:{port}");
+        const STORE: &str = "chrome-extension://jablndfnfkpfhoilhgnjjoblaiecjbmb";
+        let mut last = None;
+        let mut pair = |browser: &str| {
+            let body = format!(r#"{{"browser":"{browser}","addon":"AsOne","version":"0.1.0"}}"#);
+            let waiting = send_waiting(port, pair_raw(port, STORE, &body));
+            let request = wait_pending(&state, last);
+            last = Some(request.id);
+            state.answer_pair(request.id, true);
+            let (status, text) = waiting.join().unwrap();
+            assert_eq!(status, 200, "{text}");
+            (request.replaces, body_json(&text)["token"].as_str().unwrap().to_string())
+        };
+
+        let (replaces, brave) = pair("Brave");
+        assert!(!replaces);
+        let (replaces, chrome) = pair("Chrome");
+        assert!(!replaces, "Brave to inna przeglądarka");
+        assert_eq!(get(port, &host, &brave, Some(STORE)).0, 200, "Chrome nie odcina Brave");
+        assert_eq!(get(port, &host, &chrome, Some(STORE)).0, 200);
+
+        let (replaces, fresh) = pair("Chrome");
+        assert!(replaces, "Chrome jest już połączony");
+        assert_eq!(get(port, &host, &chrome, Some(STORE)).0, 403, "stary token Chrome nie działa");
+        assert_eq!(get(port, &host, &fresh, Some(STORE)).0, 200);
+        assert_eq!(get(port, &host, &brave, Some(STORE)).0, 200, "Brave dalej działa");
+        let mut browsers: Vec<_> = ok(state.paired()).into_iter().map(|a| a.browser).collect();
+        browsers.sort_unstable();
+        assert_eq!(browsers, ["Brave", "Chrome", "Testowa"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

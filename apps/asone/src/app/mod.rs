@@ -547,7 +547,10 @@ impl AsOneApp {
                 });
                 if request.replaces {
                     ui.add_space(4.0);
-                    ui.colored_label(pal.warning, t!("Ten dodatek jest już połączony – nowe połączenie zastąpi poprzednie."));
+                    ui.colored_label(
+                        pal.warning,
+                        t!("Ten dodatek jest już połączony w tej przeglądarce – nowe połączenie zastąpi poprzednie."),
+                    );
                 }
                 ui.add_space(6.0);
                 ui.colored_label(

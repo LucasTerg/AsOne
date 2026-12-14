@@ -778,7 +778,7 @@ pub static EN: &[(&str, &str)] = &[
     ("Przeglądarka:", "Browser:"),
     ("Dodatek:", "Add-on:"),
     ("Identyfikator:", "ID:"),
-    ("Ten dodatek jest już połączony – nowe połączenie zastąpi poprzednie.", "This add-on is already connected – the new connection replaces the previous one."),
+    ("Ten dodatek jest już połączony w tej przeglądarce – nowe połączenie zastąpi poprzednie.", "This add-on is already connected in this browser – the new connection replaces the previous one."),
     ("Zezwól tylko wtedy, gdy przed chwilą kliknięto „Połącz z AsOne” w Opcjach dodatku.", "Allow only if “Connect to AsOne” was just clicked in the add-on Options."),
     ("Zezwól", "Allow"),
     ("Odrzuć", "Reject"),
