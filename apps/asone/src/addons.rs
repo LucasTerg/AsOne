@@ -366,6 +366,21 @@ impl Reply {
     fn coded(status: u16, origin: Option<&str>, code: &str, error: impl Into<String>) -> Self {
         Self::json(status, origin, json!({ "ok": false, "code": code, "error": error.into() }))
     }
+
+    /// Odmowa w czasie przerwy po „Odrzuć”: `retry_after` – sekundy do jej końca, które dodatek odlicza w Opcjach.
+    fn cooldown(status: u16, origin: Option<&str>, code: &str, until: Instant, error: impl FnOnce(u64) -> String) -> Self {
+        let seconds = seconds_left(until, Instant::now());
+        let mut reply = Self::coded(status, origin, code, error(seconds));
+        reply.body["retry_after"] = json!(seconds);
+        reply
+    }
+}
+
+/// Pełne sekundy od `now` do `until`, w górę i co najmniej 1: dodatek odblokowuje „Połącz z AsOne” dopiero po
+/// przerwie.
+fn seconds_left(until: Instant, now: Instant) -> u64 {
+    let left = until.saturating_duration_since(now).as_millis().div_ceil(1000);
+    u64::try_from(left).unwrap_or(u64::MAX).max(1)
 }
 
 /// `chrome-extension://<identyfikator>`, identyfikator z samych liter i cyfr (w Chrome 32 litery a–p). Klient spoza
@@ -769,8 +784,10 @@ fn pair(body: &[u8], origin: &str, stream: &TcpStream, config: &Shared, ctx: &eg
         if config.stopped {
             return Reply::coded(503, reply_origin, "stopped", STOPPED);
         }
-        if config.cooldown_until.is_some_and(|until| Instant::now() < until) {
-            return Reply::coded(429, reply_origin, "cooldown", "Połączenie odrzucono przed chwilą w AsOne – spróbuj za pół minuty");
+        if let Some(until) = config.cooldown_until.filter(|until| Instant::now() < *until) {
+            return Reply::cooldown(429, reply_origin, "cooldown", until, |s| {
+                format!("Połączenie odrzucono przed chwilą w AsOne – spróbuj za {s} s")
+            });
         }
         if config.pairing.is_some() {
             return Reply::coded(409, reply_origin, "busy", "AsOne pyta już o inne połączenie – odpowiedz najpierw w oknie AsOne");
@@ -811,7 +828,12 @@ fn pair(body: &[u8], origin: &str, stream: &TcpStream, config: &Shared, ctx: &eg
             }
             Err(e) => Reply::error(500, reply_origin, format!("Nie udało się zapisać połączenia: {e}")),
         },
-        Some(false) => Reply::coded(403, reply_origin, "rejected", "Połączenie odrzucone w AsOne"),
+        Some(false) => match lock(config).cooldown_until {
+            Some(until) => {
+                Reply::cooldown(403, reply_origin, "rejected", until, |s| format!("Połączenie odrzucone w AsOne – kolejna próba za {s} s"))
+            }
+            None => Reply::coded(403, reply_origin, "rejected", "Połączenie odrzucone w AsOne"),
+        },
         None if lock(config).stopped => Reply::coded(503, reply_origin, "stopped", STOPPED),
         None => Reply::coded(408, reply_origin, "timeout", "Brak odpowiedzi w AsOne – kliknij „Połącz z AsOne” jeszcze raz"),
     }
@@ -1687,6 +1709,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Sekundy przerwy dla dodatku: w górę (nie odblokuje przycisku za wcześnie) i co najmniej 1.
+    #[test]
+    fn sekundy_do_konca_przerwy() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(seconds_left(now, now), 1, "przerwa minęła – ale przy odmowie dodatek czeka chociaż sekundę");
+        assert_eq!(seconds_left(now, now + ms(100)), 1, "`until` już minął");
+        assert_eq!(seconds_left(now + ms(1500), now), 2);
+        assert_eq!(seconds_left(now + ms(2000), now), 2);
+        assert_eq!(seconds_left(now + ms(2001), now), 3);
+        assert_eq!(seconds_left(now + PAIR_COOLDOWN, now), PAIR_COOLDOWN.as_secs());
+    }
+
     /// „Połącz z AsOne”: zgoda daje token tylko temu dodatkowi, drugie pytanie naraz czeka, odmowa daje
     /// przerwę, a ponowne połączenie tego samego dodatku zastępuje poprzednie.
     #[test]
@@ -1725,11 +1760,21 @@ mod tests {
         let again = send_waiting(port, pair_raw(port, BRAVE, body));
         let request = wait_pending(&state, Some(request.id));
         assert!(request.replaces, "ten dodatek jest już połączony");
+        let answered = Instant::now();
         state.answer_pair(request.id, false);
         let (status, text) = again.join().unwrap();
         assert_eq!((status, body_json(&text)["code"].as_str()), (403, Some("rejected")), "{text}");
+        // Cała przerwa, bez sekund, które minęły od „Odrzuć” do odpowiedzi (wolny komputer testów).
+        let pause = PAIR_COOLDOWN.as_secs();
+        let waited = u64::try_from(answered.elapsed().as_millis().div_ceil(1000)).unwrap();
+        let rejected = body_json(&text)["retry_after"].as_u64().expect("retry_after");
+        assert!((pause.saturating_sub(waited)..=pause).contains(&rejected), "cała przerwa: {text}");
         let (status, text) = send_waiting(port, pair_raw(port, BRAVE, body)).join().unwrap();
         assert_eq!((status, body_json(&text)["code"].as_str()), (429, Some("cooldown")), "{text}");
+        // Sekundy do końca przerwy – dodatek je odlicza.
+        let left = body_json(&text)["retry_after"].as_u64().expect("retry_after");
+        assert!((1..=pause).contains(&left), "{text}");
+        assert!(body_json(&text)["error"].as_str().unwrap().contains(&format!("{left} s")), "{text}");
         assert_eq!(state.pending_pair(), None);
         assert_eq!(get(port, &host, &token, None).0, 200, "odmowa nie odcina połączonego dodatku");
 

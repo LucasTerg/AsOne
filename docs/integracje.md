@@ -60,7 +60,8 @@ token. Połączone dodatki są na liście w Preferencjach, każdy z przyciskiem 
 Błąd: `{"ok": false, "error": "…"}` z kodem 400, 403, 404, 405, 408, 409, 411, 413, 429, 431, 500 albo
 503. Wynik pytania w oknie `/pair` ma też pole `code`: `rejected` (403, „Odrzuć” w oknie), `busy` (409,
 okno pyta już o inny dodatek), `cooldown` (429, przez 30 s po „Odrzuć”), `timeout` (408, bez odpowiedzi
-przez 2 minuty) albo `stopped` (503, odbiór wyłączony). Inne błędy `/pair` (np. 413 dla treści ponad
+przez 2 minuty) albo `stopped` (503, odbiór wyłączony). `rejected` i `cooldown` mają też `retry_after`:
+pełne sekundy do końca przerwy po „Odrzuć”, które dodatek odlicza przy „Połącz z AsOne”. Inne błędy `/pair` (np. 413 dla treści ponad
 4 KiB, 400 dla złego JSON) mają tylko `ok` i `error`, bez `code`. `/pair` czeka na decyzję w oknie – dodatek
 wysyła je ze strony Opcji, bo okienko dodatku zamyka się, gdy AsOne wysuwa się na wierzch.
 
