@@ -72,7 +72,8 @@ pub struct PairRequest {
     pub browser: String,
     pub addon: String,
     pub version: String,
-    /// `chrome-extension://<identyfikator>` – z nagłówka `Origin` (ustawia go przeglądarka, nie dodatek).
+    /// `chrome-extension://<identyfikator>` albo `moz-extension://<uuid>` – z nagłówka `Origin` (ustawia go
+    /// przeglądarka, nie dodatek).
     pub origin: String,
     /// Ten dodatek jest już połączony – nowe połączenie zastąpi poprzednie.
     pub replaces: bool,
@@ -93,7 +94,7 @@ pub struct PairedAddon {
     pub legacy: bool,
 }
 
-/// Identyfikator dodatku z adresu `chrome-extension://<identyfikator>/`.
+/// Identyfikator dodatku z adresu `chrome-extension://<identyfikator>/` albo `moz-extension://<uuid>/`.
 pub fn extension_id(origin: &str) -> &str {
     let id = origin.split_once("://").map_or(origin, |(_, rest)| rest);
     id.trim_end_matches('/')
