@@ -802,6 +802,8 @@ pub static EN: &[(&str, &str)] = &[
     ("O połączenie nowego dodatku mostek pyta w oknie AsOne – gdy żadne nie jest otwarte, otwiera je.", "The bridge asks about connecting a new add-on in an AsOne window – if none is open, it opens one."),
     ("Mostek na stałe: {e}", "Permanent bridge: {e}"),
     ("Nie udało się otworzyć okna AsOne: {e}", "Could not open the AsOne window: {e}"),
+    ("okno zakończyło się błędem", "the window exited with an error"),
+    ("Nie rozpoznano wpisu autostartu: {path}", "Unrecognized autostart entry: {path}"),
     ("W tym systemie mostek na stałe jeszcze nie działa.", "The permanent bridge does not work on this system yet."),
     ("W wersji Flatpak mostek na stałe jeszcze nie działa.", "The permanent bridge does not work in the Flatpak version yet."),
     ("AsOne – zdjęcia z przeglądarki", "AsOne – photos from the browser"),

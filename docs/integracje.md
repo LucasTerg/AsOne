@@ -97,18 +97,27 @@ wysyła je ze strony Opcji, bo okienko dodatku zamyka się, gdy AsOne wysuwa si�
 Preferencje › **Dodatki przeglądarki** › Zaawansowane › „Zainstaluj mostek na stałe” sprawia, że zdjęcia
 z dodatku docierają także wtedy, gdy żadne okno AsOne nie jest otwarte. Mostek to AsOne bez okna
 (`asone --mostek`) z tym samym odbiornikiem: ten sam port, API, połączone dodatki, zabezpieczenia
-i folder na zdjęcia (czytany z ustawień okna co 2 s). Opcja „Odbieraj zdjęcia z przeglądarki” dotyczy
-tylko okna – mostek działa, dopóki jest zainstalowany.
+i folder na zdjęcia. Folder pochodzi z ustawień okna, które okno zapisuje od razu po „Zastosuj”, a mostek
+sprawdza je co 2 s. Gdy pliku ustawień nie da się odczytać, mostek zostaje przy ostatnim folderze.
+Opcja „Odbieraj zdjęcia z przeglądarki” dotyczy tylko okna – mostek działa, dopóki jest zainstalowany.
 
-- Linux i FreeBSD: „Zainstaluj” dodaje wpis autostartu pulpitu
-  `~/.config/autostart/io.github.lucasterg.AsOne.mostek.desktop` (`Exec="<AsOne>" --mostek`) i od razu
-  uruchamia mostek. „Odinstaluj” usuwa wpis, a mostek kończy pracę w ciągu 2 s. Aktualizacja AppImage
-  pod nową nazwą przestawia też ten wpis, a działający mostek przechodzi na nowy plik. Windows, macOS
-  i wersja Flatpak jeszcze tego nie mają.
+- Linux i FreeBSD: „Zainstaluj” dodaje wpis autostartu pulpitu `io.github.lucasterg.AsOne.mostek.desktop`
+  (`Exec="<AsOne>" --mostek`) w `$XDG_CONFIG_HOME/autostart`, gdy `XDG_CONFIG_HOME` to ścieżka
+  bezwzględna, a inaczej w `~/.config/autostart`, i od razu uruchamia mostek. „Odinstaluj” usuwa wpis,
+  a mostek kończy pracę w ciągu 2 s.
+- Aktualizacja AppImage pod nową nazwą przestawia wpis na nowy plik, a działający mostek przechodzi na
+  nową wersję. Wpis zmienia się pod tą samą blokadą co przy „Zainstaluj” i „Odinstaluj”, więc
+  aktualizacja nie przywraca wpisu usuniętego w tej samej chwili. Gdy wpisu nie da się przestawić, stary
+  plik AppImage zostaje i mostek działa dalej ze starej wersji.
+- Windows, macOS i wersja Flatpak jeszcze tego nie mają.
 - Zdjęcia: mostek zapisuje je i uruchamia `asone --name <nazwa> -- <pliki>` – z „Jednym oknem programu”
-  trafiają do otwartego okna, inaczej otwiera się nowe.
+  trafiają do otwartego okna, inaczej otwiera się nowe. Gdy procesu nie da się uruchomić albo kończy się
+  błędem w ciągu 10 s (okno się nie otworzyło), mostek próbuje ponownie co 2 s, najwyżej 5 razy. Przy
+  odinstalowaniu najpierw przestaje przyjmować zdjęcia, a te już przyjęte jeszcze otwiera.
 - „Połącz z AsOne”: mostek pyta w oknie AsOne. Pytanie trafia do plików w katalogu `mostek` w katalogu
-  danych (prawa tylko dla właściciela); każde otwarte okno je pokazuje, a gdy żadne nie odpowie w ciągu
-  1,5 s, mostek otwiera nowe okno. Limity czasu, przerwa po „Odrzuć” i zamykanie pytania po zamknięciu
-  Opcji dodatku działają tak samo jak w oknie.
+  danych (prawa tylko dla właściciela). Każde otwarte okno je pokazuje i co sekundę potwierdza, że je
+  pokazuje. Mostek otwiera nowe okno, gdy żadne okno nie pokaże pytania w ciągu 1,5 s albo gdy
+  potwierdzenie wygaśnie (okno zamknięto bez odpowiedzi). Gdy nowe okno nie pokaże pytania w ciągu
+  10 s, mostek próbuje znowu, najwyżej 3 razy na pytanie. Limity czasu, przerwa po „Odrzuć” i zamykanie
+  pytania po zamknięciu Opcji dodatku działają tak samo jak w oknie.
 - Działa najwyżej jedna kopia mostka (blokada pliku `mostek/blokada`).
