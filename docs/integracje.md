@@ -94,7 +94,8 @@ wysyła je ze strony Opcji, bo okienko dodatku zamyka się, gdy AsOne wysuwa si�
   `saved` – pliki ze zdjęciami, bez powtórzeń. Porównanie dotyczy treści co do bajtu: to samo zdjęcie
   w innym rozmiarze albo formacie to nowy plik. Dowiązania i pliki o rozszerzeniu, którego AsOne nie
   otwiera, nie są brane pod uwagę. Gdy w katalogu danych AsOne nie da się założyć blokady zapisu (np. tylko do
-  odczytu), zdjęcia zapisują się jak dawniej, zawsze jako nowe pliki.
+  odczytu), zdjęcia zapisują się zawsze jako nowe pliki, a zgłoszenie, które nie dojdzie do okna, ich nie usuwa
+  (inny proces AsOne mógł ich już użyć).
 - Gdy port jest zajęty (działa mostek albo drugie okno AsOne), Preferencje pokazują „Port 47321 zajęty”,
   a okno co kilka sekund próbuje ponownie. Mostek przydaje się nadal wtedy, gdy zdjęcia mają trafiać
   do AsOne, który jeszcze nie jest otwarty.

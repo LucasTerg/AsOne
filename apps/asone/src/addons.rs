@@ -739,8 +739,8 @@ fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Se
     let saved = if decoded.is_empty() {
         Saved::default()
     } else {
-        // Bez blokady między procesami (np. katalog danych tylko do odczytu) istniejących plików nie używamy –
-        // inny proces mógłby je jeszcze usunąć; zdjęcia zapisują się jako nowe pliki, jak dawniej.
+        // Bez blokady między procesami (np. katalog danych tylko do odczytu) zdjęcia zapisują się jako nowe pliki,
+        // jak dawniej – patrz `save_images`.
         match save_images(&folder, &name, &decoded, saving_file.is_some()) {
             Ok(saved) => saved,
             Err(SaveError::OutsideFolder) => return Reply::error(400, origin, "Nieprawidłowy katalog docelowy"),
@@ -758,8 +758,11 @@ fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Se
         if config.stopped { Err(STOPPED) } else { tx.send(launch).map_err(|_| "AsOne się zamyka – spróbuj ponownie") }
     };
     if let Err(error) = sent {
-        // Tylko nowe pliki – te, które już były w folderze, zostają.
-        remove_quietly(&saved.written);
+        // Tylko nowe pliki – te, które już były w folderze, zostają. Bez blokady między procesami żadnych: inny
+        // proces (z blokadą) mógł już użyć ich jako kopii.
+        if saving_file.is_some() {
+            remove_quietly(&saved.written);
+        }
         return Reply::error(503, origin, error);
     }
     drop((saving_file, saving));
@@ -1049,10 +1052,11 @@ struct Saved {
     duplicates: usize,
 }
 
-/// Zapis do `folder/<nazwa produktu>/`; przy błędzie usuwa już zapisane pliki tego zgłoszenia. Z `reuse` zdjęcie
+/// Zapis do `folder/<nazwa produktu>/`. `locked` – zapis pod blokadą między procesami ([`SAVE_LOCK`]): wtedy zdjęcie
 /// o tej samej treści co plik, który już jest w folderze produktu (np. wysłane drugi raz), nie jest zapisywane –
-/// zostaje istniejący plik.
-fn save_images(folder: &Path, name: &str, images: &[(String, Vec<u8>)], reuse: bool) -> Result<Saved, SaveError> {
+/// zostaje istniejący plik – a przy błędzie zapisane już pliki zgłoszenia są usuwane. Bez blokady zawsze nowe pliki
+/// i bez usuwania: inny proces (z blokadą) mógł już użyć ich jako kopii.
+fn save_images(folder: &Path, name: &str, images: &[(String, Vec<u8>)], locked: bool) -> Result<Saved, SaveError> {
     std::fs::create_dir_all(folder)?;
     let base = folder.canonicalize()?;
     let target = base.join(folder_slug(name));
@@ -1063,7 +1067,7 @@ fn save_images(folder: &Path, name: &str, images: &[(String, Vec<u8>)], reuse: b
         return Err(SaveError::OutsideFolder);
     }
     let mut saved = Saved::default();
-    let mut same_files = reuse.then(|| SameFiles::scan(&target));
+    let mut same_files = locked.then(|| SameFiles::scan(&target));
     for (filename, bytes) in images {
         let path = match same_files.as_mut().and_then(|files| files.find(&target.join(filename), bytes)) {
             Some(existing) => {
@@ -1079,7 +1083,9 @@ fn save_images(folder: &Path, name: &str, images: &[(String, Vec<u8>)], reuse: b
                     path
                 }
                 Err(e) => {
-                    remove_quietly(&saved.written);
+                    if locked {
+                        remove_quietly(&saved.written);
+                    }
                     return Err(e.into());
                 }
             },
@@ -2219,6 +2225,40 @@ mod tests {
         assert!(state.try_recv().is_some());
         assert_eq!(state.try_recv(), None, "drugie nie trafia do okna");
         assert!(!dir.join("zdjecia").join("Drugi").exists(), "drugie nic nie zapisało");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Bez blokady między procesami (tu: w miejscu pliku blokady jest katalog) zgłoszenie odrzucone po zapisie nie
+    /// usuwa swoich plików – inny proces z blokadą mógł już użyć ich jako kopii.
+    #[test]
+    fn bez_blokady_pliki_zostaja() {
+        let dir = temp_dir("bez-blokady");
+        let (state, _port, token) = receiver(&dir);
+        std::fs::create_dir_all(dir.join(SAVE_LOCK)).unwrap();
+        let config = state.server.as_ref().unwrap().config.clone();
+        let (saved_tx, saved_rx) = crossbeam_channel::bounded::<()>(0);
+        let (go_tx, go_rx) = crossbeam_channel::bounded::<()>(0);
+        let request = {
+            let (config, token, tx) = (config.clone(), token.clone(), state.tx.clone());
+            std::thread::spawn(move || {
+                AFTER_SAVE.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        saved_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                    }));
+                });
+                let body = json!({ "name": "Bez blokady", "images": [{ "data_base64": b64(PNG) }] }).to_string();
+                open(body.as_bytes(), &token, Some(EXT), &config, &tx, &egui::Context::default())
+            })
+        };
+        saved_rx.recv_timeout(Duration::from_secs(5)).expect("zgłoszenie zapisało plik");
+        let mut state = state;
+        state.sync(false, "", &egui::Context::default());
+        go_tx.send(()).unwrap();
+        let reply = request.join().unwrap();
+        assert_eq!(reply.status, 503, "{}", reply.body);
+        assert_eq!(state.try_recv(), None);
+        assert!(dir.join("zdjecia").join("Bez-blokady").join("image.png").exists(), "plik zostaje");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
