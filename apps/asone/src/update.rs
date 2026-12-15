@@ -104,8 +104,9 @@ fn updated_path(current: &Path, new_name: &str) -> PathBuf {
 
 const DESK_ID: &str = "io.github.lucasterg.AsOne";
 
-/// Treść pliku .desktop z `Exec=` przestawionym ze starej ścieżki AppImage na nową;
-/// `None`, gdy wpis wskazuje gdzie indziej (albo nowej ścieżki nie da się bezpiecznie zapisać w `Exec=`).
+/// Treść pliku .desktop z `Exec=` przestawionym ze starej ścieżki AppImage na nową (argumenty po ścieżce
+/// zostają, bez argumentów – `%F`); `None`, gdy wpis wskazuje gdzie indziej (albo nowej ścieżki nie da się
+/// bezpiecznie zapisać w `Exec=`).
 fn rewrite_exec(desktop: &str, old: &Path, new: &Path) -> Option<String> {
     let (old, new) = (old.to_str()?, new.to_str()?);
     if new.contains(['"', '`', '$', '\\', '%', '\n']) {
@@ -114,14 +115,15 @@ fn rewrite_exec(desktop: &str, old: &Path, new: &Path) -> Option<String> {
     let mut changed = false;
     let mut out = String::with_capacity(desktop.len() + 16);
     for line in desktop.lines() {
-        let points_to_old = line
+        let args = line
             .strip_prefix("Exec=")
             .map(|cmd| cmd.trim_start().trim_start_matches('"'))
             .and_then(|cmd| cmd.strip_prefix(old))
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['"', ' ']));
-        if points_to_old {
+            .filter(|rest| rest.is_empty() || rest.starts_with(['"', ' ']))
+            .map(|rest| rest.strip_prefix('"').unwrap_or(rest).trim());
+        if let Some(args) = args {
             changed = true;
-            out.push_str(&format!("Exec=\"{new}\" %F"));
+            out.push_str(&format!("Exec=\"{new}\" {}", if args.is_empty() { "%F" } else { args }));
         } else {
             out.push_str(line);
         }
@@ -136,6 +138,9 @@ fn update_desktop_entries(old: &Path, new: &Path) {
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
     let apps = data.join("applications");
     let mut files = vec![apps.join(format!("{DESK_ID}.desktop"))];
+    // Mostek na stałe: autostart też na nowy plik (działający mostek sam przejdzie na nową wersję).
+    #[cfg(not(target_os = "android"))]
+    files.extend(crate::bridge::autostart_entry());
     for dir in [home.join("Desktop"), home.join("Pulpit")] {
         if let Ok(entries) = std::fs::read_dir(&dir) {
             files.extend(entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "desktop")));
@@ -289,6 +294,13 @@ mod tests {
         assert!(rewrite_exec("Exec=\"/inny/AsOne.AppImage\" %F\n", old, new).is_none(), "inny plik");
         assert!(rewrite_exec("Exec=\"/d/AsOne-0.1.19-x86_64.appimage.bak\" %F\n", old, new).is_none(), "tylko pełna ścieżka");
         assert!(rewrite_exec(desk, old, Path::new("/d/z$/AsOne.AppImage")).is_none(), "niebezpieczna ścieżka");
+        assert_eq!(
+            rewrite_exec("Exec=/d/AsOne-0.1.19-x86_64.appimage\n", old, new).unwrap(),
+            "Exec=\"/d/AsOne-0.1.30-x86_64.AppImage\" %F\n"
+        );
+        // Autostart mostka na stałe: argument zostaje.
+        let bridge = "[Desktop Entry]\nExec=\"/d/AsOne-0.1.19-x86_64.appimage\" --mostek\nNoDisplay=true\n";
+        assert!(rewrite_exec(bridge, old, new).unwrap().contains("\nExec=\"/d/AsOne-0.1.30-x86_64.AppImage\" --mostek\n"));
     }
 
     use super::*;

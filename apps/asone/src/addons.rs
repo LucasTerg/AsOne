@@ -89,6 +89,23 @@ struct Config {
 
 type Shared = Arc<Mutex<Config>>;
 
+/// Kogo budzi zgłoszenie: okno (odświeżenie egui) albo nikogo – mostek bez okna (`crate::bridge`) sam co chwilę
+/// sprawdza kolejkę i pytanie o połączenie.
+pub trait Wake: Send + Sync {
+    fn request_repaint(&self);
+    fn request_repaint_after(&self, delay: Duration);
+}
+
+impl Wake for egui::Context {
+    fn request_repaint(&self) {
+        egui::Context::request_repaint(self);
+    }
+
+    fn request_repaint_after(&self, delay: Duration) {
+        egui::Context::request_repaint_after(self, delay);
+    }
+}
+
 fn lock(config: &Shared) -> std::sync::MutexGuard<'_, Config> {
     config.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -106,11 +123,15 @@ pub struct ReceiverState {
     default_folder: Option<PathBuf>,
     last_attempt: Option<Instant>,
     pair_timeout: Duration,
+    /// Okno: pytania o połączenie od mostka na stałe (`crate::bridge`). W mostku i w testach – brak.
+    bridge_questions: Option<crate::bridge::WindowSide>,
 }
 
 impl Default for ReceiverState {
     fn default() -> Self {
-        Self::with(PORT, eframe::storage_dir("asone").map(Store::new))
+        let mut state = Self::with(PORT, eframe::storage_dir("asone").map(Store::new));
+        state.bridge_questions = crate::bridge::WindowSide::new();
+        state
     }
 }
 
@@ -131,11 +152,28 @@ impl ReceiverState {
             default_folder: None,
             last_attempt: None,
             pair_timeout: PAIR_TIMEOUT,
+            bridge_questions: None,
         }
     }
 
+    /// Odbiornik mostka na stałe: ten sam port i katalog danych co okno, pytania o połączenie tylko własne.
+    pub fn for_bridge() -> Self {
+        Self::with(PORT, eframe::storage_dir("asone").map(Store::new))
+    }
+
+    /// Testy mostka: wolny port i katalog danych w katalogu tymczasowym.
+    #[cfg(test)]
+    pub(crate) fn for_test(data: &Path) -> Self {
+        Self::with(0, Some(Store::new(data.to_path_buf())))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn port_for_test(&self) -> Option<u16> {
+        self.server.as_ref().map(|server| server.port)
+    }
+
     /// Uruchamia albo zatrzymuje nasłuch według Preferencji. Zajęty port – kolejna próba co [`RETRY_BIND`].
-    pub fn sync(&mut self, enabled: bool, folder: &str, ctx: &egui::Context) {
+    pub fn sync<W: Wake + Clone + 'static>(&mut self, enabled: bool, folder: &str, ctx: &W) {
         if !enabled {
             self.server = None;
             self.status = ReceiverStatus::Off;
@@ -167,7 +205,7 @@ impl ReceiverState {
                 Err(Some(e)) => return Err(e),
             };
             let config = Config { store, folder, stopped: false, pairing: None, cooldown_until: None, pair_timeout: self.pair_timeout };
-            Server::start(listener, Arc::new(Mutex::new(config)), self.tx.clone(), ctx.clone()).map(Some)
+            Server::start(listener, Arc::new(Mutex::new(config)), self.tx.clone(), Arc::new(ctx.clone())).map(Some)
         });
         match started {
             Ok(Some(server)) => {
@@ -175,7 +213,9 @@ impl ReceiverState {
                 self.server = Some(server);
             }
             Ok(None) => {
-                self.status = ReceiverStatus::PortBusy(self.port);
+                // Port trzyma mostek na stałe – zdjęcia i tak dotrą (mostek przekazuje je oknu).
+                let bridge = self.bridge_questions.is_some() && crate::bridge::running();
+                self.status = if bridge { ReceiverStatus::Bridge(self.port) } else { ReceiverStatus::PortBusy(self.port) };
                 ctx.request_repaint_after(RETRY_BIND);
             }
             Err(e) => {
@@ -194,10 +234,27 @@ impl ReceiverState {
         self.rx.try_recv().ok()
     }
 
-    /// Dodatek, który czeka na „Zezwól” albo „Odrzuć”.
+    /// Dodatek, który czeka na „Zezwól” albo „Odrzuć” w tym odbiorniku.
     pub fn pending_pair(&self) -> Option<PairRequest> {
         let server = self.server.as_ref()?;
         lock(&server.config).pairing.as_ref().map(|p| p.request.clone())
+    }
+
+    /// Okno: pytanie z tego odbiornika albo od mostka na stałe (`crate::bridge`).
+    pub fn pending_question(&mut self) -> Option<PairRequest> {
+        self.pending_pair().or_else(|| self.bridge_questions.as_mut()?.question())
+    }
+
+    /// Okno: decyzja na pytanie z [`Self::pending_question`].
+    pub fn answer_question(&mut self, id: u64, allow: bool) {
+        if !self.bridge_questions.as_mut().is_some_and(|questions| questions.answer(id, allow)) {
+            self.answer_pair(id, allow);
+        }
+    }
+
+    /// Okno z zainstalowanym mostkiem sprawdza co chwilę, czy mostek nie pyta o połączenie.
+    pub fn bridge_poll_interval(&self) -> Option<Duration> {
+        self.bridge_questions.as_ref()?.poll_interval()
     }
 
     /// Decyzja z okna. Pytanie mogło już wygasnąć (czas, zamknięte Opcje dodatku) – wtedy nic się nie dzieje.
@@ -276,7 +333,7 @@ impl Drop for ActiveGuard {
 }
 
 impl Server {
-    fn start(listener: TcpListener, config: Shared, tx: Sender<LaunchArgs>, ctx: egui::Context) -> Result<Self, String> {
+    fn start(listener: TcpListener, config: Shared, tx: Sender<LaunchArgs>, ctx: Arc<dyn Wake>) -> Result<Self, String> {
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let stop = Arc::new(AtomicBool::new(false));
         let (stop2, config2) = (stop.clone(), config.clone());
@@ -300,7 +357,7 @@ impl Server {
                     let (config, tx, ctx) = (config2.clone(), tx.clone(), ctx.clone());
                     let _ = std::thread::Builder::new().name("asone-addons-request".into()).spawn(move || {
                         let _guard = guard;
-                        handle(stream, port, &config, &tx, &ctx);
+                        handle(stream, port, &config, &tx, &*ctx);
                     });
                 }
             })
@@ -442,7 +499,7 @@ fn write_reply(mut out: impl Write, reply: &Reply) -> std::io::Result<()> {
     out.flush()
 }
 
-fn handle(stream: TcpStream, port: u16, config: &Shared, tx: &Sender<LaunchArgs>, ctx: &egui::Context) {
+fn handle(stream: TcpStream, port: u16, config: &Shared, tx: &Sender<LaunchArgs>, ctx: &dyn Wake) {
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let mut reader = BufReader::new(&stream);
     // POST, którego treści nie odczytano (odmowa przed odczytem) – do opróżnienia po odpowiedzi.
@@ -557,7 +614,7 @@ fn route(
     port: u16,
     config: &Shared,
     tx: &Sender<LaunchArgs>,
-    ctx: &egui::Context,
+    ctx: &dyn Wake,
     body_read: &mut bool,
 ) -> Reply {
     *body_read = head.method != "POST";
@@ -678,7 +735,7 @@ struct ImageIn<'a> {
     data_base64: Option<&'a str>,
 }
 
-fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Sender<LaunchArgs>, ctx: &egui::Context) -> Reply {
+fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Sender<LaunchArgs>, ctx: &dyn Wake) -> Reply {
     let request: OpenRequest = match serde_json::from_slice(body) {
         Ok(request) => request,
         Err(e) => return Reply::error(400, origin, format!("Nieprawidłowy JSON: {e}")),
@@ -773,7 +830,7 @@ struct PairIn {
 }
 
 /// „Połącz z AsOne”: pytanie w oknie i czekanie na decyzję. Zgoda – nowy token tylko dla tego dodatku.
-fn pair(body: &[u8], origin: &str, stream: &TcpStream, config: &Shared, ctx: &egui::Context) -> Reply {
+fn pair(body: &[u8], origin: &str, stream: &TcpStream, config: &Shared, ctx: &dyn Wake) -> Reply {
     let reply_origin = Some(origin);
     let input: PairIn = match serde_json::from_slice(body) {
         Ok(input) => input,
@@ -1264,7 +1321,7 @@ fn read_token(path: &Path) -> Option<String> {
 }
 
 /// `count` bajtów z generatora systemu, zapisanych szesnastkowo.
-fn random_hex(count: usize) -> Result<String, String> {
+pub(crate) fn random_hex(count: usize) -> Result<String, String> {
     let mut bytes = vec![0u8; count];
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
@@ -1276,7 +1333,7 @@ fn generate_token() -> Result<String, String> {
 }
 
 /// Katalog tylko dla właściciela.
-fn create_private_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn create_private_dir(dir: &Path) -> Result<(), String> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -1290,7 +1347,7 @@ fn create_private_dir(dir: &Path) -> Result<(), String> {
 /// Zapis z prawami tylko dla właściciela, przez plik tymczasowy i zamianę nazwy – przerwany zapis nie
 /// zostawia uciętego pliku. Plik tymczasowy ma losową nazwę, więc dwa okna zapisujące naraz nie usuwają
 /// sobie nawzajem plików.
-fn write_private(path: &Path, contents: &[u8]) -> Result<(), String> {
+pub(crate) fn write_private(path: &Path, contents: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }

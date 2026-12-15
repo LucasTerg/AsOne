@@ -34,6 +34,24 @@ pub struct PrefsResult {
     pub remove_addon: Option<String>,
     /// „Wybierz…” folder na zdjęcia z dodatku (okno systemowe).
     pub pick_addons_folder: bool,
+    /// Mostek na stałe: zainstaluj, uruchom albo odinstaluj (od razu, bez „Zastosuj”).
+    pub bridge: Option<BridgeAction>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeAction {
+    Install,
+    Start,
+    Uninstall,
+}
+
+/// Mostek na stałe (`crate::bridge`) w Preferencjach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeView {
+    /// Działa w tej wersji AsOne; `Err` – dlaczego nie.
+    pub support: Result<(), String>,
+    pub installed: bool,
+    pub running: bool,
 }
 
 /// Stan odbiornika dodatku przeglądarki (`crate::addons`) pokazywany w Preferencjach.
@@ -44,6 +62,8 @@ pub enum ReceiverStatus {
     Listening(u16),
     /// Port zajęty przez inny program (mostek `asone-bridge`, drugie okno AsOne) – kolejna próba za chwilę.
     PortBusy(u16),
+    /// Port trzyma mostek na stałe AsOne (`crate::bridge`) – odbiera on, a zdjęcia przekazuje oknu.
+    Bridge(u16),
     Error(String),
 }
 
@@ -54,6 +74,7 @@ pub struct AddonsView {
     pub status: ReceiverStatus,
     pub paired: PairedList,
     pub default_folder: String,
+    pub bridge: BridgeView,
 }
 
 /// Lista w Preferencjach: połączone dodatki i błąd odczytu katalogu połączeń. Token wklejony ręcznie jest
@@ -451,6 +472,9 @@ fn addons_page(ui: &mut Ui, s: &mut Settings, view: Option<&AddonsView>, result:
         row(ui, t!("Stan"), |ui| {
             ui.vertical(|ui| {
                 match &view.status {
+                    ReceiverStatus::Off if view.bridge.running => {
+                        ui.colored_label(pal.ok(), t!("✔ W tym oknie wyłączony – zdjęcia odbiera mostek na stałe"))
+                    }
                     ReceiverStatus::Off => ui.colored_label(pal.text_dim, t!("Wyłączony")),
                     ReceiverStatus::Listening(port) => ui.colored_label(pal.ok(), t!("✔ Odbiera na 127.0.0.1:{port}", port = port)),
                     ReceiverStatus::PortBusy(port) => ui.colored_label(
@@ -460,6 +484,10 @@ fn addons_page(ui: &mut Ui, s: &mut Settings, view: Option<&AddonsView>, result:
                              AsOne co kilka sekund sprawdza, czy port się zwolnił.",
                             port = port
                         ),
+                    ),
+                    ReceiverStatus::Bridge(port) => ui.colored_label(
+                        pal.ok(),
+                        t!("✔ Odbiera mostek na stałe (127.0.0.1:{port}) i przekazuje zdjęcia do okna AsOne", port = port),
                     ),
                     ReceiverStatus::Error(e) => ui.colored_label(pal.warning, t!("Nie działa: {e}", e = e)),
                 };
@@ -526,16 +554,60 @@ fn addons_page(ui: &mut Ui, s: &mut Settings, view: Option<&AddonsView>, result:
             });
         });
     });
+    if let Some(view) = view {
+        ui.add_space(12.0);
+        ui.label(RichText::new(t!("Zaawansowane")).strong());
+        ui.add_space(4.0);
+        bridge_row(ui, &view.bridge, result);
+    }
     ui.add_space(8.0);
     ui.colored_label(
         pal.text_dim,
-        RichText::new(t!("Gdy AsOne jest otwarty, mostek asone-bridge nie jest potrzebny – zatrzymaj go, bo zajmuje ten sam port."))
-            .small(),
+        RichText::new(t!("Osobny mostek asone-bridge nie jest potrzebny – zatrzymaj go, bo zajmuje ten sam port.")).small(),
     );
     ui.add_space(10.0);
     if ui.button(t!("Przywróć domyślne")).clicked() {
         s.reset_section(PrefsSection::Addons);
     }
+}
+
+/// Mostek na stałe: stan oraz „Zainstaluj” / „Odinstaluj” (działa od razu, bez „Zastosuj”).
+fn bridge_row(ui: &mut Ui, bridge: &BridgeView, result: &mut PrefsResult) {
+    let pal = theme::p();
+    egui::Grid::new("prefs_addons_bridge").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
+        row(ui, t!("Mostek na stałe"), |ui| {
+            ui.vertical(|ui| {
+                ui.label(t!("Odbiera zdjęcia także przy zamkniętym oknie: uruchamia się przy logowaniu, bez okna, i otwiera AsOne, gdy dodatek coś wyśle."));
+                if let Err(e) = &bridge.support {
+                    ui.colored_label(pal.text_dim, e);
+                    return;
+                }
+                match (bridge.installed, bridge.running) {
+                    (true, true) => ui.colored_label(pal.ok(), t!("✔ Zainstalowany i działa")),
+                    (true, false) => ui.colored_label(pal.warning, t!("Zainstalowany, ale nie działa – uruchomi się przy logowaniu.")),
+                    (false, true) => ui.colored_label(pal.text_dim, t!("Odinstalowany – kończy pracę…")),
+                    (false, false) => ui.colored_label(pal.text_dim, t!("Nie zainstalowany")),
+                };
+                ui.horizontal(|ui| {
+                    if bridge.installed {
+                        if !bridge.running && ui.button(t!("Uruchom")).clicked() {
+                            result.bridge = Some(BridgeAction::Start);
+                        }
+                        if ui.button(t!("Odinstaluj")).on_hover_text(t!("Usuwa wpis autostartu; mostek kończy pracę po chwili.")).clicked() {
+                            result.bridge = Some(BridgeAction::Uninstall);
+                        }
+                    } else if ui
+                        .button(t!("Zainstaluj mostek na stałe"))
+                        .on_hover_text(t!("Dodaje AsOne do programów uruchamianych przy logowaniu i od razu uruchamia mostek."))
+                        .clicked()
+                    {
+                        result.bridge = Some(BridgeAction::Install);
+                    }
+                });
+                ui.small(t!("O połączenie nowego dodatku mostek pyta w oknie AsOne – gdy żadne nie jest otwarte, otwiera je."));
+            });
+        });
+    });
 }
 
 fn export_page(ui: &mut Ui, s: &mut Settings) {
