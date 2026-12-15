@@ -160,7 +160,9 @@ na całą szerokość ekranu. Zdjęcia można też wysłać z innej aplikacji: *
 (Galeria, przeglądarka, komunikator); tekst zaznaczony na stronie i udostępniony tak samo trafia do
 pola nazwy. Na komputerze zdjęcia i nazwę produktu ze strony przysyła dodatek AsOne do przeglądarki
 (Chrome, Brave, Chromium): Ustawienia › Preferencje › **Dodatki przeglądarki** – „Odbieraj zdjęcia
-z przeglądarki”, a w Opcjach dodatku „Połącz z AsOne” (AsOne zapyta o zgodę).
+z przeglądarki”, a w Opcjach dodatku „Połącz z AsOne” (AsOne zapyta o zgodę). Na Linuksie i FreeBSD
+„Zainstaluj mostek na stałe” w tej samej sekcji sprawia, że zdjęcia docierają także przy zamkniętym AsOne
+(szczegóły: [docs/integracje.md](docs/integracje.md#mostek-na-stałe)).
 
 **Narzędzia AI** (panel narzędzi, zakładki – każde narzędzie można wyłączyć w Preferencjach, wtedy
 znika z panelu i z menu zdjęcia):

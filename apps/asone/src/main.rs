@@ -6,6 +6,14 @@
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     restore_library_path();
+    // Mostek na stałe: odbiór zdjęć z dodatku przeglądarki bez okna (Preferencje › Dodatki przeglądarki).
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == asone_app::bridge::ARG) {
+        if let Err(e) = asone_app::bridge::run() {
+            eprintln!("asone: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let launch = asone_app::parse_launch_args(std::env::args_os().skip(1));
     // Jedno okno programu: gdy działające okno przejęło pliki/nazwę, nowe nie jest potrzebne.
     if asone_app::instance::forward(&launch) {

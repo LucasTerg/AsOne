@@ -13,6 +13,9 @@ pub mod ai;
 #[cfg(target_os = "android")]
 pub mod android;
 pub mod app;
+/// Mostek na stałe: AsOne bez okna (`--mostek`) odbiera zdjęcia z dodatku przeglądarki przy zamkniętym oknie.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod bridge;
 pub mod canvas;
 pub mod document;
 pub mod export;

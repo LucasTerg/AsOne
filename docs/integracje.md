@@ -89,5 +89,26 @@ wysyła je ze strony Opcji, bo okienko dodatku zamyka się, gdy AsOne wysuwa si�
   (JPEG, PNG, WebP, AVIF, TIFF, BMP – rozpoznawane po zawartości). Pliki nigdy nie są nadpisywane:
   przy powtórzonej nazwie powstaje `nazwa-2.jpg`.
 - Gdy port jest zajęty (działa mostek albo drugie okno AsOne), Preferencje pokazują „Port 47321 zajęty”,
-  a okno co kilka sekund próbuje ponownie. Mostek przydaje się nadal wtedy, gdy zdjęcia mają trafiać
-  do AsOne, który jeszcze nie jest otwarty.
+  a okno co kilka sekund próbuje ponownie. Gdy port trzyma mostek na stałe AsOne, Preferencje pokazują,
+  że odbiera on i przekazuje zdjęcia do okna.
+
+### Mostek na stałe
+
+Preferencje › **Dodatki przeglądarki** › Zaawansowane › „Zainstaluj mostek na stałe” sprawia, że zdjęcia
+z dodatku docierają także wtedy, gdy żadne okno AsOne nie jest otwarte. Mostek to AsOne bez okna
+(`asone --mostek`) z tym samym odbiornikiem: ten sam port, API, połączone dodatki, zabezpieczenia
+i folder na zdjęcia (czytany z ustawień okna co 2 s). Opcja „Odbieraj zdjęcia z przeglądarki” dotyczy
+tylko okna – mostek działa, dopóki jest zainstalowany.
+
+- Linux i FreeBSD: „Zainstaluj” dodaje wpis autostartu pulpitu
+  `~/.config/autostart/io.github.lucasterg.AsOne.mostek.desktop` (`Exec="<AsOne>" --mostek`) i od razu
+  uruchamia mostek. „Odinstaluj” usuwa wpis, a mostek kończy pracę w ciągu 2 s. Aktualizacja AppImage
+  pod nową nazwą przestawia też ten wpis, a działający mostek przechodzi na nowy plik. Windows, macOS
+  i wersja Flatpak jeszcze tego nie mają.
+- Zdjęcia: mostek zapisuje je i uruchamia `asone --name <nazwa> -- <pliki>` – z „Jednym oknem programu”
+  trafiają do otwartego okna, inaczej otwiera się nowe.
+- „Połącz z AsOne”: mostek pyta w oknie AsOne. Pytanie trafia do plików w katalogu `mostek` w katalogu
+  danych (prawa tylko dla właściciela); każde otwarte okno je pokazuje, a gdy żadne nie odpowie w ciągu
+  1,5 s, mostek otwiera nowe okno. Limity czasu, przerwa po „Odrzuć” i zamykanie pytania po zamknięciu
+  Opcji dodatku działają tak samo jak w oknie.
+- Działa najwyżej jedna kopia mostka (blokada pliku `mostek/blokada`).

@@ -501,6 +501,10 @@ impl AsOneApp {
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     fn poll_addons(&mut self, ctx: &egui::Context) {
         self.addons.sync(self.settings.addons_receive, &self.settings.addons_folder, ctx);
+        // Mostek na stałe pyta o połączenie dodatku przez plik – okno sprawdza go także bez ruchu w oknie.
+        if let Some(every) = self.addons.bridge_poll_interval() {
+            ctx.request_repaint_after(every);
+        }
         let mut any = false;
         while let Some(launch) = self.addons.try_recv() {
             any = true;
@@ -514,7 +518,7 @@ impl AsOneApp {
     /// „Połącz z AsOne” w dodatku: okno wysuwa się na wierzch i pyta o zgodę.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     fn pair_dialog(&mut self, ctx: &egui::Context) {
-        let Some(request) = self.addons.pending_pair() else {
+        let Some(request) = self.addons.pending_question() else {
             self.pair_shown = None;
             return;
         };
@@ -568,7 +572,7 @@ impl AsOneApp {
                 });
             });
         if let Some(allow) = answer {
-            self.addons.answer_pair(request.id, allow);
+            self.addons.answer_question(request.id, allow);
         }
     }
 
@@ -586,6 +590,11 @@ impl AsOneApp {
             status: self.addons.status().clone(),
             paired: self.addons.paired(),
             default_folder: self.addons.default_folder().display().to_string(),
+            bridge: crate::prefs::BridgeView {
+                support: crate::bridge::support(),
+                installed: crate::bridge::installed(),
+                running: crate::bridge::running(),
+            },
         })
     }
 
@@ -1452,6 +1461,17 @@ impl AsOneApp {
                 && let Err(e) = self.addons.remove_paired(&id)
             {
                 self.toast(t!("Nie udało się usunąć dodatku: {e}", e = e), true);
+            }
+            if let Some(action) = prefs.bridge {
+                let result = match action {
+                    crate::prefs::BridgeAction::Install => crate::bridge::install(),
+                    crate::prefs::BridgeAction::Start => crate::bridge::start(),
+                    crate::prefs::BridgeAction::Uninstall => crate::bridge::uninstall(),
+                };
+                match result {
+                    Ok(()) => ctx.request_repaint_after(std::time::Duration::from_secs(1)),
+                    Err(e) => self.toast(t!("Mostek na stałe: {e}", e = e), true),
+                }
             }
             if prefs.pick_addons_folder {
                 let typed = self.prefs.draft_addons_folder().trim();
