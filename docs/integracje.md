@@ -55,7 +55,7 @@ token. Połączone dodatki są na liście w Preferencjach, każdy z przyciskiem 
 |---|---|
 | `POST /pair` z `{"browser": "…", "addon": "…", "version": "…"}`, bez tokenu | po „Zezwól”: `{"ok": true, "token": "…", "receiver": "asone", "version": "0.1.x"}` |
 | `GET /health` | `{"ok": true, "asone_found": true, "asone_bin": "odbiornik w AsOne 0.1.x", "receiver": "asone", "version": "0.1.x"}` |
-| `POST /open` z `{"name": "…", "images": [{"filename": "…", "data_base64": "…"}]}` | `{"ok": true, "name": "…", "saved": ["…"], "count": N}` |
+| `POST /open` z `{"name": "…", "images": [{"filename": "…", "data_base64": "…"}]}` | `{"ok": true, "name": "…", "saved": ["…"], "count": N, "duplicates": D}` |
 
 Błąd: `{"ok": false, "error": "…"}` z kodem 400, 403, 404, 405, 408, 409, 411, 413, 429, 431, 500 albo
 503. Wynik pytania w oknie `/pair` ma też pole `code`: `rejected` (403, „Odrzuć” w oknie), `busy` (409,
@@ -88,6 +88,13 @@ wysyła je ze strony Opcji, bo okienko dodatku zamyka się, gdy AsOne wysuwa si�
   w zgłoszeniu, najwyżej 4 połączenia naraz, nagłówki i treść w 30 s łącznie. Zdjęcia tylko w formatach, które AsOne otwiera
   (JPEG, PNG, WebP, AVIF, TIFF, BMP – rozpoznawane po zawartości). Pliki nigdy nie są nadpisywane:
   przy powtórzonej nazwie powstaje `nazwa-2.jpg`.
+- Zdjęcie wysłane drugi raz nie jest zapisywane: gdy w folderze produktu jest już plik o dokładnie tej samej
+  treści (także pod inną nazwą albo dwa razy w jednym zgłoszeniu), AsOne otwiera istniejący plik. `count`
+  to liczba zdjęć w zgłoszeniu, `duplicates` – ile z nich już było (dodatek pokazuje to przy wysyłce),
+  `saved` – pliki ze zdjęciami, bez powtórzeń. Porównanie dotyczy treści co do bajtu: to samo zdjęcie
+  w innym rozmiarze albo formacie to nowy plik. Dowiązania i pliki o rozszerzeniu, którego AsOne nie
+  otwiera, nie są brane pod uwagę. Gdy w katalogu danych AsOne nie da się założyć blokady zapisu (np. tylko do
+  odczytu), zdjęcia zapisują się jak dawniej, zawsze jako nowe pliki.
 - Gdy port jest zajęty (działa mostek albo drugie okno AsOne), Preferencje pokazują „Port 47321 zajęty”,
   a okno co kilka sekund próbuje ponownie. Mostek przydaje się nadal wtedy, gdy zdjęcia mają trafiać
   do AsOne, który jeszcze nie jest otwarty.
