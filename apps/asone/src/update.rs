@@ -227,21 +227,14 @@ pub fn install(release: &Release, current: &Path, progress: &AtomicU32) -> Resul
     if target != current {
         // Nowa nazwa: menu i skróty od razu na nowy plik, stary znika (działająca kopia czyta go do zamknięcia).
         update_desktop_entries(current, &target);
-        // Mostek na stałe: autostart na nowy plik (działający mostek sam przejdzie na nową wersję). Gdy wpisu nie
-        // da się przestawić, stary plik zostaje – wpis dalej działa.
+        // Mostek na stałe: autostart na nowy plik (działający mostek sam przejdzie na nową wersję) i usunięcie
+        // starego pod blokadą wpisu. Gdy wpisu nie da się przestawić, stary plik zostaje – wpis dalej działa.
         #[cfg(not(target_os = "android"))]
-        let keep_old = match crate::bridge::retarget(current, &target) {
-            Ok(()) => false,
-            Err(e) => {
-                eprintln!("asone: {}", t!("Mostek na stałe: {e}", e = e));
-                true
-            }
-        };
-        #[cfg(target_os = "android")]
-        let keep_old = false;
-        if !keep_old {
-            let _ = std::fs::remove_file(current);
+        if let Err(e) = crate::bridge::replace_program(current, &target) {
+            eprintln!("asone: {}", t!("Mostek na stałe: {e}", e = e));
         }
+        #[cfg(target_os = "android")]
+        let _ = std::fs::remove_file(current);
     }
     progress.store(1000, Ordering::Relaxed);
     Ok(target)
