@@ -27,6 +27,7 @@
 //!   ścieżek, zapis tylko do nowych plików (bez nadpisywania) wewnątrz wybranego folderu. Przy otwieraniu
 //!   obowiązują te same limity dekodera co przy otwieraniu pliku z dysku.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -773,6 +774,14 @@ fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Se
     }
     drop(images);
 
+    // Zapis i przekazanie do okna po kolei, także między procesami AsOne (np. port przejęty przez inne okno, gdy to
+    // jeszcze kończy zapis): inne zgłoszenie użyje pliku tego (to samo zdjęcie) dopiero, gdy plik trafił do okna
+    // albo został usunięty po błędzie – nigdy pliku, który za chwilę zniknie. Sprawdzenia poniżej są już po
+    // odczekaniu na poprzednie zgłoszenie.
+    let saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let data = lock(config).store.dir.clone();
+    let saving_file = lock_file(&data.join(SAVE_LOCK));
+
     // Odbiór wyłączony albo dodatek usunięty w trakcie odbioru treści – zgłoszenie nie zapisuje już niczego.
     let (folder, stopped) = {
         let config = lock(config);
@@ -785,9 +794,11 @@ fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Se
         return Reply::error(403, origin, "Dodatek usunięto w AsOne w trakcie zgłoszenia – połącz go ponownie w jego Opcjach");
     };
     let saved = if decoded.is_empty() {
-        Vec::new()
+        Saved::default()
     } else {
-        match save_images(&folder, &name, &decoded) {
+        // Bez blokady między procesami (np. katalog danych tylko do odczytu) istniejących plików nie używamy –
+        // inny proces mógłby je jeszcze usunąć; zdjęcia zapisują się jako nowe pliki, jak dawniej.
+        match save_images(&folder, &name, &decoded, saving_file.is_some()) {
             Ok(saved) => saved,
             Err(SaveError::OutsideFolder) => return Reply::error(400, origin, "Nieprawidłowy katalog docelowy"),
             Err(SaveError::Io(e)) => return Reply::error(500, origin, format!("Nie udało się zapisać obrazów: {e}")),
@@ -798,24 +809,49 @@ fn open(body: &[u8], token: &str, origin: Option<&str>, config: &Shared, tx: &Se
     // Przekazanie do okna pod blokadą, pod którą wyłączenie ustawia `stopped`: po wyłączeniu żadne zgłoszenie
     // nie trafi już do okna, a pliki zapisane w międzyczasie są usuwane. Zapis idzie bez blokady, więc
     // wyłączenie (w wątku okna) nie czeka na dysk; wysłanie do kolejki jest natychmiastowe.
-    let launch = LaunchArgs { paths: saved.clone(), name: (!name.is_empty()).then(|| name.clone()) };
+    let launch = LaunchArgs { paths: saved.paths.clone(), name: (!name.is_empty()).then(|| name.clone()) };
     let sent = {
         let config = lock(config);
         if config.stopped { Err(STOPPED) } else { tx.send(launch).map_err(|_| "AsOne się zamyka – spróbuj ponownie") }
     };
     if let Err(error) = sent {
-        remove_quietly(&saved);
+        // Tylko nowe pliki – te, które już były w folderze, zostają.
+        remove_quietly(&saved.written);
         return Reply::error(503, origin, error);
     }
+    drop((saving_file, saving));
     ctx.request_repaint();
     // Zapis czasu wysyłki poza blokadą konfiguracji (`sync_all` na wolnym dysku nie zatrzymuje okna).
     let store = lock(config).store.clone();
     store.touch(&id);
-    let saved_text: Vec<String> = saved.iter().map(|p| p.display().to_string()).collect();
-    Reply::json(200, origin, json!({ "ok": true, "name": (!name.is_empty()).then_some(name), "saved": saved_text, "count": saved.len() }))
+    let saved_text: Vec<String> = saved.paths.iter().map(|p| p.display().to_string()).collect();
+    // `count` – zdjęcia w zgłoszeniu, `duplicates` – ile z nich już było w folderze produktu (nie zapisane drugi raz).
+    Reply::json(
+        200,
+        origin,
+        json!({
+            "ok": true,
+            "name": (!name.is_empty()).then_some(name),
+            "saved": saved_text,
+            "count": decoded.len(),
+            "duplicates": saved.duplicates,
+        }),
+    )
 }
 
 const STOPPED: &str = "Odbiór zdjęć w AsOne został wyłączony";
+
+/// Zapis zdjęć zgłoszenia razem z przekazaniem do okna (albo usunięciem po błędzie) – patrz [`open`]. W procesie
+/// blokada [`SAVING`], między procesami AsOne – blokada pliku [`SAVE_LOCK`] w katalogu danych.
+static SAVING: Mutex<()> = Mutex::new(());
+const SAVE_LOCK: &str = "zapis-zdjec.lock";
+
+/// Blokada pliku do końca życia zwróconego uchwytu; `None` – nie da się jej założyć (zostaje blokada w procesie).
+fn lock_file(path: &Path) -> Option<std::fs::File> {
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
 
 // --- POST /pair -----------------------------------------------------------------------------------
 
@@ -1047,6 +1083,7 @@ fn safe_filename(raw: Option<&str>, ext: &str) -> String {
     format!("{stem}.{ext}")
 }
 
+#[derive(Debug)]
 enum SaveError {
     OutsideFolder,
     Io(std::io::Error),
@@ -1058,8 +1095,21 @@ impl From<std::io::Error> for SaveError {
     }
 }
 
-/// Zapis do `folder/<nazwa produktu>/`; przy błędzie usuwa już zapisane pliki tego zgłoszenia.
-fn save_images(folder: &Path, name: &str, images: &[(String, Vec<u8>)]) -> Result<Vec<PathBuf>, SaveError> {
+/// Wynik zapisu zdjęć jednego zgłoszenia.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Saved {
+    /// Pliki ze zdjęciami w kolejności zgłoszenia, bez powtórzeń – nowe i te, które już były w folderze.
+    paths: Vec<PathBuf>,
+    /// Nowe pliki tego zgłoszenia (do usunięcia, gdy zgłoszenie nie dojdzie do okna).
+    written: Vec<PathBuf>,
+    /// Ile zdjęć już było w folderze produktu (ta sama treść) – nie zapisane drugi raz.
+    duplicates: usize,
+}
+
+/// Zapis do `folder/<nazwa produktu>/`; przy błędzie usuwa już zapisane pliki tego zgłoszenia. Z `reuse` zdjęcie
+/// o tej samej treści co plik, który już jest w folderze produktu (np. wysłane drugi raz), nie jest zapisywane –
+/// zostaje istniejący plik.
+fn save_images(folder: &Path, name: &str, images: &[(String, Vec<u8>)], reuse: bool) -> Result<Saved, SaveError> {
     std::fs::create_dir_all(folder)?;
     let base = folder.canonicalize()?;
     let target = base.join(folder_slug(name));
@@ -1069,17 +1119,92 @@ fn save_images(folder: &Path, name: &str, images: &[(String, Vec<u8>)]) -> Resul
     if !target.starts_with(&base) {
         return Err(SaveError::OutsideFolder);
     }
-    let mut saved = Vec::with_capacity(images.len());
+    let mut saved = Saved::default();
+    let mut same_files = reuse.then(|| SameFiles::scan(&target));
     for (filename, bytes) in images {
-        match write_new(&target, filename, bytes) {
-            Ok(path) => saved.push(path),
-            Err(e) => {
-                remove_quietly(&saved);
-                return Err(e.into());
+        let path = match same_files.as_mut().and_then(|files| files.find(&target.join(filename), bytes)) {
+            Some(existing) => {
+                saved.duplicates += 1;
+                existing
             }
+            None => match write_new(&target, filename, bytes) {
+                Ok(path) => {
+                    if let Some(files) = same_files.as_mut() {
+                        files.add(path.clone(), bytes);
+                    }
+                    saved.written.push(path.clone());
+                    path
+                }
+                Err(e) => {
+                    remove_quietly(&saved.written);
+                    return Err(e.into());
+                }
+            },
+        };
+        if !saved.paths.contains(&path) {
+            saved.paths.push(path);
         }
     }
     Ok(saved)
+}
+
+/// Pliki zdjęć w folderze produktu do porównania ze zdjęciami jednego zgłoszenia. Katalog czytany raz na
+/// zgłoszenie, skrót treści pliku liczony najwyżej raz (nowe pliki zgłoszenia – z pamięci), więc wiele zdjęć
+/// o tym samym rozmiarze (np. BMP o tych samych wymiarach) nie oznacza wielokrotnego czytania folderu. Plik pasuje
+/// tylko przy równych bajtach – skrót jedynie zawęża porównanie.
+struct SameFiles {
+    /// Zwykłe pliki (nie dowiązania) z rozszerzeniem zdjęcia, które okno otwiera: ścieżka i rozmiar.
+    files: Vec<(PathBuf, u64)>,
+    /// Skrót treści; `None` – pliku nie da się odczytać.
+    hashes: HashMap<PathBuf, Option<u64>>,
+}
+
+impl SameFiles {
+    /// Błąd odczytu katalogu – pusta lista (zdjęcia zapiszą się jako nowe pliki).
+    fn scan(dir: &Path) -> Self {
+        let mut files: Vec<(PathBuf, u64)> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let meta = entry.metadata().ok()?;
+                let path = entry.path();
+                (meta.is_file() && asone_core::imageio::is_supported(&path)).then_some((path, meta.len()))
+            })
+            .collect();
+        files.sort();
+        Self { files, hashes: HashMap::new() }
+    }
+
+    /// Plik z dokładnie tą samą treścią: najpierw `named` (nazwa ze zgłoszenia), potem pozostałe po nazwie.
+    /// Błąd odczytu pliku – jak brak kopii.
+    fn find(&mut self, named: &Path, bytes: &[u8]) -> Option<PathBuf> {
+        let (hash, len) = (content_hash(bytes), bytes.len() as u64);
+        let mut candidates: Vec<&PathBuf> = self.files.iter().filter(|(_, size)| *size == len).map(|(path, _)| path).collect();
+        candidates.sort_by_key(|path| *path != named);
+        let hashes = &mut self.hashes;
+        candidates
+            .into_iter()
+            .find(|path| {
+                let known =
+                    *hashes.entry((*path).clone()).or_insert_with(|| std::fs::read(path).ok().map(|content| content_hash(&content)));
+                known == Some(hash) && std::fs::read(path).is_ok_and(|content| content == bytes)
+            })
+            .cloned()
+    }
+
+    /// Nowy plik zgłoszenia – skrót z pamięci, bez odczytu z dysku.
+    fn add(&mut self, path: PathBuf, bytes: &[u8]) {
+        self.hashes.insert(path.clone(), Some(content_hash(bytes)));
+        self.files.push((path, bytes.len() as u64));
+    }
+}
+
+fn content_hash(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Nowy plik (`nazwa.jpg`, `nazwa-2.jpg`…) – nigdy nie nadpisuje istniejącego ani nie idzie za dowiązaniem.
@@ -1593,14 +1718,26 @@ mod tests {
         assert!(text.contains(&format!("Access-Control-Allow-Origin: {EXT}")));
         let reply = body_json(&text);
         assert_eq!(reply["count"], 3);
+        assert_eq!(reply["duplicates"], 1, "ten sam PNG dwa razy w jednym zgłoszeniu");
         assert_eq!(reply["name"], "Kubek ASONE Classic");
 
         let launch = state.try_recv().expect("zgłoszenie w kolejce okna");
         assert_eq!(launch.name.as_deref(), Some("Kubek ASONE Classic"));
         assert!(ok(state.paired())[0].last_used.is_some(), "ostatnia wysyłka na liście");
         let folder = dir.join("zdjecia").canonicalize().unwrap().join("Kubek-ASONE-Classic");
-        assert_eq!(launch.paths, vec![folder.join("kubek.png"), folder.join("kubek-2.png"), folder.join("image.jpg")]);
+        assert_eq!(launch.paths, vec![folder.join("kubek.png"), folder.join("image.jpg")]);
         assert_eq!(std::fs::read(&launch.paths[0]).unwrap(), PNG);
+
+        // To samo zdjęcie wysłane jeszcze raz: bez nowego pliku, okno dostaje istniejący.
+        let again = json!({ "name": "Kubek ASONE Classic", "images": [{ "filename": "inna-nazwa.png", "data_base64": b64(PNG) }] });
+        let (status, text) = post(port, &token, Some(EXT), &again.to_string());
+        assert_eq!(status, 200, "{text}");
+        let reply = body_json(&text);
+        assert_eq!((reply["count"].as_u64(), reply["duplicates"].as_u64()), (Some(1), Some(1)));
+        assert_eq!(state.try_recv().unwrap().paths, vec![folder.join("kubek.png")]);
+        let mut files: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+        files.sort();
+        assert_eq!(files, ["image.jpg", "kubek.png"]);
 
         // Sama nazwa – bez plików.
         let (status, text) = post(port, &token, Some(EXT), r#"{"name":"Druga nazwa"}"#);
@@ -2051,6 +2188,97 @@ mod tests {
         }
     }
 
+    /// Dwa zgłoszenia z tym samym zdjęciem naraz: drugie czeka, aż pierwsze przekaże swój plik do okna (albo usunie
+    /// go po błędzie), i dopiero wtedy go używa – nigdy pliku, który za chwilę może zniknąć.
+    #[test]
+    fn to_samo_zdjecie_z_dwoch_zgloszen_naraz() {
+        let dir = temp_dir("naraz");
+        let (mut state, _port, token) = receiver(&dir);
+        let config = state.server.as_ref().unwrap().config.clone();
+        let body = json!({ "name": "Naraz", "images": [{ "data_base64": b64(PNG) }] }).to_string();
+        let (saved_tx, saved_rx) = crossbeam_channel::bounded::<()>(0);
+        let (go_tx, go_rx) = crossbeam_channel::bounded::<()>(0);
+        let first = {
+            let (config, token, tx, body) = (config.clone(), token.clone(), state.tx.clone(), body.clone());
+            std::thread::spawn(move || {
+                AFTER_SAVE.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        saved_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                    }));
+                });
+                open(body.as_bytes(), &token, Some(EXT), &config, &tx, &egui::Context::default())
+            })
+        };
+        saved_rx.recv_timeout(Duration::from_secs(5)).expect("pierwsze zgłoszenie zapisało plik");
+        // Blokada pliku – dla innego procesu AsOne (osobny uchwyt pliku jest jak inny proces).
+        let other_process = std::fs::File::open(dir.join(SAVE_LOCK)).unwrap();
+        assert!(matches!(other_process.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "zapis zablokowany także między procesami");
+        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+        let second = {
+            let (config, token, tx) = (config.clone(), token.clone(), state.tx.clone());
+            std::thread::spawn(move || {
+                let reply = open(body.as_bytes(), &token, Some(EXT), &config, &tx, &egui::Context::default());
+                done_tx.send(()).unwrap();
+                reply
+            })
+        };
+        assert!(done_rx.recv_timeout(Duration::from_millis(300)).is_err(), "drugie zgłoszenie czeka na pierwsze");
+        go_tx.send(()).unwrap();
+        let (first, second) = (first.join().unwrap(), second.join().unwrap());
+        assert_eq!((first.status, second.status), (200, 200), "{} {}", first.body, second.body);
+        assert_eq!((first.body["duplicates"].as_u64(), second.body["duplicates"].as_u64()), (Some(0), Some(1)));
+        let file = dir.join("zdjecia").canonicalize().unwrap().join("Naraz").join("image.png");
+        assert_eq!(state.try_recv().map(|launch| launch.paths), Some(vec![file.clone()]));
+        assert_eq!(state.try_recv().map(|launch| launch.paths), Some(vec![file.clone()]));
+        assert!(file.exists());
+        other_process.try_lock().expect("po zapisie blokada zwolniona");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dodatek usunięty, gdy jego zgłoszenie czeka na zapis poprzedniego: po odczekaniu token jest sprawdzany
+    /// ponownie, więc zgłoszenie nic nie zapisuje.
+    #[test]
+    fn usuniecie_dodatku_w_kolejce_do_zapisu() {
+        let dir = temp_dir("kolejka");
+        let (mut state, _port, token) = receiver(&dir);
+        let config = state.server.as_ref().unwrap().config.clone();
+        let (saved_tx, saved_rx) = crossbeam_channel::bounded::<()>(0);
+        let (go_tx, go_rx) = crossbeam_channel::bounded::<()>(0);
+        let first = {
+            let (config, token, tx) = (config.clone(), token.clone(), state.tx.clone());
+            std::thread::spawn(move || {
+                AFTER_SAVE.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        saved_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                    }));
+                });
+                let body = json!({ "name": "Pierwszy", "images": [{ "data_base64": b64(PNG) }] }).to_string();
+                open(body.as_bytes(), &token, Some(EXT), &config, &tx, &egui::Context::default())
+            })
+        };
+        saved_rx.recv_timeout(Duration::from_secs(5)).expect("pierwsze zgłoszenie zapisało plik");
+        let second = {
+            let (config, token, tx) = (config.clone(), token.clone(), state.tx.clone());
+            std::thread::spawn(move || {
+                let body = json!({ "name": "Drugi", "images": [{ "data_base64": b64(JPEG) }] }).to_string();
+                open(body.as_bytes(), &token, Some(EXT), &config, &tx, &egui::Context::default())
+            })
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        let id = ok(state.paired())[0].id.clone();
+        state.remove_paired(&id).unwrap();
+        go_tx.send(()).unwrap();
+        assert_eq!(first.join().unwrap().status, 200, "pierwsze było już po sprawdzeniu");
+        let second = second.join().unwrap();
+        assert_eq!(second.status, 403, "{}", second.body);
+        assert!(state.try_recv().is_some());
+        assert_eq!(state.try_recv(), None, "drugie nie trafia do okna");
+        assert!(!dir.join("zdjecia").join("Drugi").exists(), "drugie nic nie zapisało");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Prawdziwe zgłoszenie wstrzymane po zapisie plików: wyłączenie odbioru nie czeka na nie, a zgłoszenie
     /// kończy się 503, nie trafia do okna i usuwa swoje pliki. Kolejne zgłoszenie nic już nie zapisuje.
     #[test]
@@ -2104,6 +2332,72 @@ mod tests {
     }
 
     /// Dwa okna zapisują ten sam plik naraz: każdy zapis się udaje, plik jest cały, bez plików tymczasowych.
+    #[test]
+    fn zdjecie_wyslane_drugi_raz() {
+        let dir = temp_dir("powtorki");
+        let folder = dir.join("zdjecia");
+        let png = |n: u8| [PNG, &[n]].concat();
+        let first = save_images(&folder, "Kubek", &[("kubek.png".into(), png(1)), ("talerz.png".into(), png(2))], true).unwrap();
+        let target = folder.canonicalize().unwrap().join("Kubek");
+        assert_eq!(first.paths, vec![target.join("kubek.png"), target.join("talerz.png")]);
+        assert_eq!((first.written.len(), first.duplicates), (2, 0));
+
+        // Te same zdjęcia (także pod inną nazwą) i jedno nowe o powtórzonej nazwie.
+        let images = [("kubek.png".into(), png(1)), ("zdjecie.png".into(), png(2)), ("kubek.png".into(), png(3))];
+        let second = save_images(&folder, "Kubek", &images, true).unwrap();
+        assert_eq!(second.paths, vec![target.join("kubek.png"), target.join("talerz.png"), target.join("kubek-2.png")]);
+        assert_eq!(second.written, vec![target.join("kubek-2.png")]);
+        assert_eq!(second.duplicates, 2);
+
+        // Ten sam plik w innym produkcie – osobny folder, zapisany.
+        let other = save_images(&folder, "Talerz", &[("kubek.png".into(), png(1))], true).unwrap();
+        assert_eq!((other.written.len(), other.duplicates), (1, 0));
+
+        // Te same bajty w pliku, którego okno nie otworzy (inne rozszerzenie) – to nie kopia zdjęcia.
+        std::fs::write(target.join("kopia.bin"), png(7)).unwrap();
+        let unsupported = save_images(&folder, "Kubek", &[("nowe.png".into(), png(7))], true).unwrap();
+        assert_eq!((unsupported.paths, unsupported.duplicates), (vec![target.join("nowe.png")], 0));
+
+        // Bez blokady między procesami – zawsze nowy plik, jak przed sprawdzaniem powtórek.
+        let unlocked = save_images(&folder, "Kubek", &[("kubek.png".into(), png(1))], false).unwrap();
+        assert_eq!((unlocked.written.len(), unlocked.duplicates), (1, 0));
+        assert_eq!(unlocked.paths, vec![target.join("kubek-3.png")]);
+
+        // Dowiązanie w folderze produktu do pliku o tej samej treści – nie jest kopią (zdjęcie zapisane).
+        #[cfg(unix)]
+        {
+            let outside = dir.join("poza.png");
+            std::fs::write(&outside, png(9)).unwrap();
+            std::os::unix::fs::symlink(&outside, target.join("link.png")).unwrap();
+            let linked = save_images(&folder, "Kubek", &[("link.png".into(), png(9))], true).unwrap();
+            assert_eq!((linked.written.len(), linked.duplicates), (1, 0));
+            assert_eq!(linked.paths, vec![target.join("link-2.png")]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Wiele zdjęć o tym samym rozmiarze pliku (np. BMP o tych samych wymiarach): kopia znaleziona po treści, a nowe
+    /// zdjęcia – także z tego samego zgłoszenia – rozpoznane bez mylenia ze sobą.
+    #[test]
+    fn wiele_zdjec_tej_samej_wielkosci() {
+        let dir = temp_dir("rozmiar");
+        let folder = dir.join("zdjecia");
+        let bmp = |n: u16| [b"BM".as_slice(), &n.to_le_bytes(), &[0; 64]].concat();
+        let existing: Vec<(String, Vec<u8>)> = (0..20).map(|n| (format!("stare-{n}.bmp"), bmp(n))).collect();
+        save_images(&folder, "Bmp", &existing, true).unwrap();
+        let target = folder.canonicalize().unwrap().join("Bmp");
+
+        let mut images: Vec<(String, Vec<u8>)> = (100..120).map(|n| (format!("nowe-{n}.bmp"), bmp(n))).collect();
+        images.push(("kopia.bmp".into(), bmp(7)));
+        images.push(("znowu.bmp".into(), bmp(105)));
+        let saved = save_images(&folder, "Bmp", &images, true).unwrap();
+        assert_eq!((saved.written.len(), saved.duplicates), (20, 2));
+        assert_eq!(saved.paths.len(), 21);
+        assert_eq!(saved.paths[20], target.join("stare-7.bmp"));
+        assert_eq!(saved.paths[5], target.join("nowe-105.bmp"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn zapis_z_dwoch_okien_naraz() {
         let dir = temp_dir("zapis");
