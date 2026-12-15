@@ -103,9 +103,11 @@ Opcja „Odbieraj zdjęcia z przeglądarki” dotyczy tylko okna – mostek dzia
 
 - Linux i FreeBSD: „Zainstaluj” dodaje wpis autostartu pulpitu `io.github.lucasterg.AsOne.mostek.desktop`
   (`Exec="<AsOne>" --mostek`) w `$XDG_CONFIG_HOME/autostart`, gdy `XDG_CONFIG_HOME` to ścieżka
-  bezwzględna, a inaczej w `~/.config/autostart`, i od razu uruchamia mostek. „Odinstaluj” usuwa wpis,
-  a mostek kończy pracę w ciągu 2 s. Tak samo działa wyłączenie wpisu w ustawieniach pulpitu
-  (`Hidden=true` albo `X-GNOME-Autostart-enabled=false`) – Preferencje pokazują wtedy „Nie zainstalowany”.
+  bezwzględna, a inaczej w `~/.config/autostart`, i od razu uruchamia mostek. „Odinstaluj” usuwa wpis;
+  mostek zauważa to w ciągu 2 s i od razu przestaje przyjmować zdjęcia, a proces kończy się po chwili –
+  do ok. 10 s, gdy czeka jeszcze na wynik okna uruchomionego przed chwilą. Tak samo działa wyłączenie wpisu
+  w ustawieniach pulpitu (`Hidden=true` albo `X-GNOME-Autostart-enabled=false`) – Preferencje pokazują wtedy
+  „Nie zainstalowany”.
 - Aktualizacja AppImage pod nową nazwą przestawia w wpisie tylko wiersz `Exec=` (wyłączony wpis zostaje
   wyłączony) i usuwa stary plik. Robi to pod tą samą blokadą co „Zainstaluj” i „Odinstaluj”, więc nie
   przywraca wpisu usuniętego w tej samej chwili, a „Zainstaluj” nie zapisze wpisu na usuwany plik. Gdy
@@ -117,7 +119,8 @@ Opcja „Odbieraj zdjęcia z przeglądarki” dotyczy tylko okna – mostek dzia
   trafiają do otwartego okna, inaczej otwiera się nowe. Gdy procesu nie da się uruchomić albo kończy się
   błędem w ciągu 10 s (okno się nie otworzyło), mostek próbuje ponownie co 2 s, najwyżej 5 razy. Przy
   odinstalowaniu najpierw przestaje przyjmować zdjęcia, czeka (najwyżej 10 s) na wynik okien uruchomionych
-  przed chwilą, a zdjęcia już przyjęte albo z okna, które zakończyło się błędem, jeszcze raz otwiera.
+  przed chwilą, a zdjęcia już przyjęte albo z okna, które zakończyło się błędem, jeszcze raz otwiera – o ile
+  nie wyczerpały już 5 prób.
 - „Połącz z AsOne”: mostek pyta w oknie AsOne. Pytanie trafia do plików w katalogu `mostek` w katalogu
   danych (prawa tylko dla właściciela). Każde otwarte okno je pokazuje i co sekundę potwierdza, że je
   pokazuje. Mostek otwiera nowe okno, gdy żadne okno nie pokaże pytania w ciągu 1,5 s albo gdy
