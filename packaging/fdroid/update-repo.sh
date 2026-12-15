@@ -106,10 +106,12 @@ done
 # Tylko KEEP_APKS najnowszych wersji (po versionCode z nazw plików nadanych przez --rename-apks);
 # starsze APK i ich ikony wypadają, indeks liczony ponownie. Od 0.1.35 każda wersja ma osobny APK na
 # architekturę (versionCode = podstawa × 10 + ABI), więc liczymy wersje (podstawy), nie pliki.
+# Drugi APK z tym samym versionCode fdroid nazywa `pakiet_<versionCode>_<skrót>.apk` – też się liczy
+# (nazwa pakietu nie ma `_`, więc versionCode to zawsze pierwsza liczba po nim).
 KEEP_APKS="${KEEP_APKS:-4}"
 vc_base() { if [ "$1" -ge 100000000 ]; then echo $(($1 / 10)); else echo "$1"; fi; }
 mapfile -t CODES < <(find "$WORK/repo" -maxdepth 1 -name '*_*.apk' -printf '%f\n' \
-  | sed -n 's/.*_\([0-9][0-9]*\)\.apk$/\1/p' | sort -un)
+  | sed -n 's/^[^_]*_\([0-9][0-9]*\)\(_[0-9a-f][0-9a-f]*\)\{0,1\}\.apk$/\1/p' | sort -un)
 KEEP_BASES="$(for vc in "${CODES[@]}"; do vc_base "$vc"; done | sort -un | tail -n "$KEEP_APKS")"
 PRUNED=()
 for vc in "${CODES[@]}"; do
@@ -117,7 +119,7 @@ for vc in "${CODES[@]}"; do
 done
 if [ "${#PRUNED[@]}" -gt 0 ]; then
   for vc in "${PRUNED[@]}"; do
-    find "$WORK/repo" \( -name "*_$vc.apk*" -o -name "*.$vc.png" \) -delete
+    find "$WORK/repo" \( -name "*_$vc.apk*" -o -name "*_${vc}_*.apk*" -o -name "*.$vc.png" \) -delete
   done
   echo "starsze wersje APK usunięte z repozytorium (versionCode): ${PRUNED[*]}"
   (cd "$WORK" && fdroid update --use-date-from-apk --pretty)
