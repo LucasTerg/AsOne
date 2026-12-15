@@ -207,6 +207,9 @@ pub struct AsOneApp {
     ai_download: Option<AiDownload>,
     dialogs: Dialogs,
     toast: Option<(String, bool, Instant)>,
+    /// Ustawienia zastosowane w Preferencjach – zapis na dysk w następnej klatce, bez czekania na autozapis
+    /// (mostek na stałe czyta z pliku folder na zdjęcia z dodatku).
+    save_now: bool,
     /// Prawy panel: „Narzędzia” albo „Metadane”.
     inspector_tab: InspectorTab,
     /// Wąskie okno (telefon w pionie): panel Narzędzia/Metadane zwinięty do samego paska.
@@ -382,6 +385,7 @@ impl AsOneApp {
             ai_download: None,
             dialogs: Dialogs::default(),
             toast: None,
+            save_now: false,
             inspector_tab: InspectorTab::default(),
             inspector_collapsed: false,
             #[cfg(target_os = "android")]
@@ -1435,6 +1439,8 @@ impl AsOneApp {
                 || self.settings.ai_path_14 != new.ai_path_14
                 || self.settings.ai_path_20 != new.ai_path_20;
             self.settings = new;
+            self.save_now = true;
+            ctx.request_repaint();
             crate::i18n::set_language(self.settings.language);
             if enabled_hover {
                 self.auto_paste_paused_session = false;
@@ -1524,7 +1530,13 @@ impl eframe::App for AsOneApp {
         }
     }
 
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if std::mem::take(&mut self.save_now)
+            && let Some(storage) = frame.storage_mut()
+        {
+            eframe::App::save(self, storage);
+            storage.flush();
+        }
         if self.settings.theme == theme::ThemeKind::System && theme::system_dark(ctx) != self.applied_system_dark {
             self.apply_view_settings(ctx);
         }

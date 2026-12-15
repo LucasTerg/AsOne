@@ -138,9 +138,6 @@ fn update_desktop_entries(old: &Path, new: &Path) {
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
     let apps = data.join("applications");
     let mut files = vec![apps.join(format!("{DESK_ID}.desktop"))];
-    // Mostek na stałe: autostart też na nowy plik (działający mostek sam przejdzie na nową wersję).
-    #[cfg(not(target_os = "android"))]
-    files.extend(crate::bridge::autostart_entry());
     for dir in [home.join("Desktop"), home.join("Pulpit")] {
         if let Ok(entries) = std::fs::read_dir(&dir) {
             files.extend(entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "desktop")));
@@ -230,7 +227,21 @@ pub fn install(release: &Release, current: &Path, progress: &AtomicU32) -> Resul
     if target != current {
         // Nowa nazwa: menu i skróty od razu na nowy plik, stary znika (działająca kopia czyta go do zamknięcia).
         update_desktop_entries(current, &target);
-        let _ = std::fs::remove_file(current);
+        // Mostek na stałe: autostart na nowy plik (działający mostek sam przejdzie na nową wersję). Gdy wpisu nie
+        // da się przestawić, stary plik zostaje – wpis dalej działa.
+        #[cfg(not(target_os = "android"))]
+        let keep_old = match crate::bridge::retarget(current, &target) {
+            Ok(()) => false,
+            Err(e) => {
+                eprintln!("asone: {}", t!("Mostek na stałe: {e}", e = e));
+                true
+            }
+        };
+        #[cfg(target_os = "android")]
+        let keep_old = false;
+        if !keep_old {
+            let _ = std::fs::remove_file(current);
+        }
     }
     progress.store(1000, Ordering::Relaxed);
     Ok(target)
@@ -298,9 +309,9 @@ mod tests {
             rewrite_exec("Exec=/d/AsOne-0.1.19-x86_64.appimage\n", old, new).unwrap(),
             "Exec=\"/d/AsOne-0.1.30-x86_64.AppImage\" %F\n"
         );
-        // Autostart mostka na stałe: argument zostaje.
-        let bridge = "[Desktop Entry]\nExec=\"/d/AsOne-0.1.19-x86_64.appimage\" --mostek\nNoDisplay=true\n";
-        assert!(rewrite_exec(bridge, old, new).unwrap().contains("\nExec=\"/d/AsOne-0.1.30-x86_64.AppImage\" --mostek\n"));
+        // Skrót z argumentami (np. stała nazwa produktu) – argumenty zostają.
+        let named = "Exec=\"/d/AsOne-0.1.19-x86_64.appimage\" --name \"Kubek\" %F\n";
+        assert_eq!(rewrite_exec(named, old, new).unwrap(), "Exec=\"/d/AsOne-0.1.30-x86_64.AppImage\" --name \"Kubek\" %F\n");
     }
 
     use super::*;

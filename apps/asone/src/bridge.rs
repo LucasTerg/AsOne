@@ -2,18 +2,22 @@
 //! logowaniu odbiera zdjęcia z dodatku przeglądarki także wtedy, gdy żadne okno AsOne nie jest otwarte.
 //!
 //! - Ten sam odbiornik co w oknie ([`crate::addons`]): te same zabezpieczenia, port, połączone dodatki i folder
-//!   zapisu – z ustawień okna, czytanych co [`CHECK_EVERY`]. Opcja „Odbieraj zdjęcia z przeglądarki” dotyczy
-//!   tylko okna: mostek działa, dopóki jest zainstalowany.
+//!   zapisu – z ustawień okna (zapisywanych od razu po „Zastosuj”), sprawdzanych co [`CHECK_EVERY`]. Gdy pliku
+//!   ustawień nie da się odczytać, zostaje ostatni folder. Opcja „Odbieraj zdjęcia z przeglądarki” dotyczy tylko
+//!   okna: mostek działa, dopóki jest zainstalowany.
 //! - Zdjęcia: mostek zapisuje je i uruchamia `asone --name <nazwa> -- <pliki>`. Okno z „Jednym oknem programu”
-//!   przejmuje je, inaczej otwiera się nowe – tak jak przy otwieraniu plików z menedżera plików.
+//!   przejmuje je, inaczej otwiera się nowe – tak jak przy otwieraniu plików z menedżera plików. Gdy proces nie
+//!   wystartuje albo zakończy się błędem przed [`EARLY_EXIT`], mostek ponawia (do [`OPEN_TRIES`] prób).
 //! - „Połącz z AsOne”: pytanie trafia do okien AsOne przez pliki w katalogu `mostek` w katalogu danych
 //!   ([`QUESTION`], odpowiedź w [`ANSWER`]). Każde otwarte okno je pokazuje i co [`WINDOW_POLL`] potwierdza
-//!   ([`SEEN`]); gdy żadne nie potwierdzi w [`ACK_TIMEOUT`] (albo potwierdzenie przestanie się odnawiać, bo okno
-//!   zamknięto), mostek otwiera nowe okno. Katalog ma prawa tylko dla właściciela.
+//!   ([`SEEN`]). Gdy żadne nie potwierdza (od [`ACK_TIMEOUT`] po pytaniu albo [`OPEN_GRACE`] po otwarciu okna,
+//!   także gdy okno z pytaniem zamknięto), mostek otwiera nowe – najwyżej [`PAIR_OPENS`] razy na pytanie.
+//!   Katalog ma prawa tylko dla właściciela.
 //! - Działa jedna kopia: blokada pliku [`LOCK`]. Po tej samej blokadzie okno poznaje, że mostek działa.
 //! - Linux i FreeBSD: autostart to plik `.desktop` w `~/.config/autostart` – uruchamiany w sesji pulpitu, więc
 //!   mostek może otwierać okna. „Odinstaluj” usuwa wpis, a mostek kończy się sam w ciągu [`CHECK_EVERY`].
-//!   Aktualizacja AppImage przestawia wpis na nowy plik (`crate::update`).
+//!   Aktualizacja AppImage przestawia wpis na nowy plik ([`retarget`]). Zmiany wpisu idą pod blokadą
+//!   [`ENTRY_LOCK`], więc przestawienie nie przywraca wpisu usuniętego w tej samej chwili.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -29,6 +33,8 @@ pub const ARG: &str = "--mostek";
 /// Katalog mostka w katalogu danych AsOne.
 const DIR: &str = "mostek";
 const LOCK: &str = "blokada";
+/// Blokada zmian wpisu autostartu (Preferencje i aktualizacja AppImage).
+const ENTRY_LOCK: &str = "blokada-wpisu";
 /// Pytanie o połączenie dodatku czekające na odpowiedź w oknie.
 const QUESTION: &str = "pytanie.json";
 /// Odpowiedź z okna.
@@ -43,8 +49,14 @@ const TICK: Duration = Duration::from_millis(200);
 const CHECK_EVERY: Duration = Duration::from_secs(2);
 /// Tyle prób otwarcia okna ze zdjęciami (co [`CHECK_EVERY`]), zanim mostek się podda.
 const OPEN_TRIES: u32 = 5;
+/// Proces okna, który kończy się błędem przed tym czasem, nie otworzył zdjęć (np. okno nie wystartowało).
+const EARLY_EXIT: Duration = Duration::from_secs(10);
 /// Tyle mostek czeka, aż któreś okno pokaże pytanie o połączenie, zanim otworzy nowe.
 const ACK_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Tyle nowe okno ma na pokazanie pytania (start AppImage i okna), zanim mostek spróbuje ponownie.
+const OPEN_GRACE: Duration = Duration::from_secs(10);
+/// Najwięcej okien otwieranych dla jednego pytania o połączenie.
+const PAIR_OPENS: u32 = 3;
 /// Jak często okno sprawdza pytanie od mostka.
 const WINDOW_POLL: Duration = Duration::from_secs(1);
 /// Numery pytań od mostka w oknie – inny zakres niż pytania odbiornika okna (osobne liczniki w dwóch procesach).
@@ -92,10 +104,20 @@ fn acquire(path: &Path) -> Result<Option<std::fs::File>, String> {
 }
 
 /// Folder na zdjęcia z ustawień okna (puste – domyślny). Ustawienia zapisuje eframe w `app.ron`.
-fn folder_setting(data: &Path) -> String {
-    let Ok(text) = std::fs::read_to_string(data.join(APP_RON)) else { return String::new() };
-    let Ok(values) = ron::from_str::<std::collections::HashMap<String, String>>(&text) else { return String::new() };
-    values.get(crate::settings::STORAGE_KEY).map(|s| crate::settings::settings_from_ron(s).addons_folder).unwrap_or_default()
+/// `None` – plik jest, ale nie da się go odczytać (mostek zostaje wtedy przy ostatnim folderze).
+fn folder_setting(data: &Path) -> Option<String> {
+    let text = match std::fs::read_to_string(data.join(APP_RON)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(String::new()),
+        Err(_) => return None,
+    };
+    let values = ron::from_str::<std::collections::HashMap<String, String>>(&text).ok()?;
+    match values.get(crate::settings::STORAGE_KEY) {
+        // Ustawienia AsOne nieczytelne – lepiej zostać przy ostatnim folderze niż przejść na domyślny. Poprawny
+        // RON czyta `settings_from_ron` (starsze ustawienia: pola, które się da).
+        Some(settings) => ron::from_str::<ron::Value>(settings).ok().map(|_| crate::settings::settings_from_ron(settings).addons_folder),
+        None => Some(String::new()),
+    }
 }
 
 // --- Pytanie o połączenie: pliki między mostkiem a oknami --------------------------------------------------
@@ -211,9 +233,10 @@ struct Published {
     /// Numer pytania w odbiorniku mostka.
     id: u64,
     key: String,
-    at: Instant,
-    /// Mostek otworzył już dla niego okno.
-    opened: bool,
+    /// Od kiedy mostek może otworzyć dla niego okno, jeśli żadne go nie pokazuje.
+    next_open: Instant,
+    /// Ile okien mostek otworzył dla tego pytania.
+    opens: u32,
 }
 
 /// Strona mostka: pytanie wystawione oknom i czekanie na odpowiedź.
@@ -227,7 +250,7 @@ impl BridgeSide {
         self.clear();
         let Ok(key) = crate::addons::random_hex(16) else { return };
         if write_json(&self.dir.join(QUESTION), &Question::new(key.clone(), request)).is_ok() {
-            self.published = Some(Published { id: request.id, key, at: Instant::now(), opened: false });
+            self.published = Some(Published { id: request.id, key, next_open: Instant::now() + ACK_TIMEOUT, opens: 0 });
         }
     }
 
@@ -261,15 +284,17 @@ impl Wake for NoWake {
     fn request_repaint_after(&self, _delay: Duration) {}
 }
 
+/// Koniec uruchomionego procesu okna: `true` – zakończył się błędem przed [`EARLY_EXIT`].
+type Exit = std::sync::mpsc::Receiver<bool>;
 /// Otwarcie okna AsOne z plikami i nazwą.
-type OpenWindow = Box<dyn FnMut(&LaunchArgs) -> Result<(), String>>;
+type OpenWindow = Box<dyn FnMut(&LaunchArgs) -> Result<Exit, String>>;
 
 /// Co mostek robi poza odbiornikiem – w testach podmienione.
 struct Hooks {
     /// Mostek nadal zainstalowany (inaczej kończy pracę).
     installed: Box<dyn Fn() -> bool>,
-    /// Folder na zdjęcia z ustawień.
-    folder: Box<dyn FnMut() -> String>,
+    /// Folder na zdjęcia z ustawień (`None` – nieczytelne, zostaje poprzedni).
+    folder: Box<dyn FnMut() -> Option<String>>,
     /// Okno AsOne z plikami i nazwą (pusta lista – samo okno, np. dla pytania o połączenie).
     open: OpenWindow,
 }
@@ -282,21 +307,40 @@ struct Bridge {
     last_check: Option<Instant>,
     /// Zdjęcia, dla których nie udało się otworzyć okna, i liczba prób – ponawiane co [`CHECK_EVERY`].
     retry: Vec<(LaunchArgs, u32)>,
+    /// Uruchomione okna ze zdjęciami, które mogą jeszcze zakończyć się błędem (do [`EARLY_EXIT`]).
+    watching: Vec<(LaunchArgs, u32, Exit)>,
 }
 
 impl Bridge {
     fn new(dir: PathBuf, receiver: ReceiverState, hooks: Hooks) -> Self {
         let side = BridgeSide { dir, published: None };
-        Self { receiver, side, hooks, folder: String::new(), last_check: None, retry: Vec::new() }
+        Self { receiver, side, hooks, folder: String::new(), last_check: None, retry: Vec::new(), watching: Vec::new() }
     }
 
     /// Okno ze zdjęciami; po błędzie zgłoszenie czeka na kolejną próbę (dodatek dostał już odpowiedź).
     fn deliver(&mut self, launch: LaunchArgs, tries: u32) {
-        if let Err(e) = (self.hooks.open)(&launch) {
-            if tries < OPEN_TRIES {
-                self.retry.push((launch, tries + 1));
-            } else {
-                eprintln!("asone: {}", t!("Nie udało się otworzyć okna AsOne: {e}", e = e));
+        match (self.hooks.open)(&launch) {
+            Ok(exit) => self.watching.push((launch, tries, exit)),
+            Err(e) => self.failed(launch, tries, &e),
+        }
+    }
+
+    fn failed(&mut self, launch: LaunchArgs, tries: u32, error: &str) {
+        if tries < OPEN_TRIES {
+            self.retry.push((launch, tries + 1));
+        } else {
+            eprintln!("asone: {}", t!("Nie udało się otworzyć okna AsOne: {e}", e = error));
+        }
+    }
+
+    /// Okna, których proces zakończył się błędem tuż po starcie – zdjęcia do ponownej próby.
+    fn check_exits(&mut self) {
+        for (launch, tries, exit) in std::mem::take(&mut self.watching) {
+            match exit.try_recv() {
+                Ok(true) => self.failed(launch, tries, t!("okno zakończyło się błędem")),
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.watching.push((launch, tries, exit)),
+                // Okno przejęło zdjęcia (albo działa dłużej niż EARLY_EXIT).
+                Ok(false) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
         }
     }
@@ -309,7 +353,9 @@ impl Bridge {
                 self.finish();
                 return false;
             }
-            self.folder = (self.hooks.folder)();
+            if let Some(folder) = (self.hooks.folder)() {
+                self.folder = folder;
+            }
             for (launch, tries) in std::mem::take(&mut self.retry) {
                 self.deliver(launch, tries);
             }
@@ -318,22 +364,26 @@ impl Bridge {
         while let Some(launch) = self.receiver.try_recv() {
             self.deliver(launch, 1);
         }
+        self.check_exits();
         match self.receiver.pending_pair() {
             Some(request) => match &mut self.side.published {
                 Some(published) if published.id == request.id => {
                     if let Some(allow) = BridgeSide::answer(&self.side.dir, &published.key) {
                         self.receiver.answer_pair(request.id, allow);
                         self.side.clear();
-                    } else if !published.opened
-                        && published.at.elapsed() >= ACK_TIMEOUT
+                    } else if published.opens < PAIR_OPENS
+                        && Instant::now() >= published.next_open
                         && !BridgeSide::seen(&self.side.dir, &published.key)
                     {
-                        // Żadne okno nie pokazuje pytania – nowe okno pokaże je od razu po otwarciu. Po błędzie
-                        // kolejna próba za ACK_TIMEOUT (do końca pytania), po udanej – już bez kolejnych okien.
+                        // Żadne okno nie pokazuje pytania – nowe okno pokaże je od razu po otwarciu. Liczy się
+                        // potwierdzenie z okna, nie sam start procesu: bez niego kolejna próba po OPEN_GRACE.
                         match (self.hooks.open)(&LaunchArgs::default()) {
-                            Ok(()) => published.opened = true,
+                            Ok(_) => {
+                                published.opens += 1;
+                                published.next_open = Instant::now() + OPEN_GRACE;
+                            }
                             Err(e) => {
-                                published.at = Instant::now();
+                                published.next_open = Instant::now() + ACK_TIMEOUT;
                                 eprintln!("asone: {}", t!("Nie udało się otworzyć okna AsOne: {e}", e = e));
                             }
                         }
@@ -356,6 +406,7 @@ impl Bridge {
             self.deliver(launch, OPEN_TRIES);
         }
         self.retry.clear();
+        self.watching.clear();
     }
 }
 
@@ -372,19 +423,18 @@ pub fn run() -> Result<(), String> {
     let lock = dir.join(LOCK);
     let Some(_lock) = acquire_retrying(&lock).map_err(|e| format!("{}: {e}", lock.display()))? else { return Ok(()) };
     // Ustawienia okna czytane od nowa tylko po zmianie pliku.
-    let mut settings: Option<(std::time::SystemTime, String)> = None;
+    let mut checked: Option<std::time::SystemTime> = None;
     let hooks = Hooks {
         installed: Box::new(|| installed() && !replaced()),
         folder: Box::new(move || {
             let modified = std::fs::metadata(data.join(APP_RON)).and_then(|m| m.modified()).ok();
-            match (&settings, modified) {
-                (Some((at, folder)), Some(now)) if *at == now => folder.clone(),
-                _ => {
-                    let folder = folder_setting(&data);
-                    settings = modified.map(|at| (at, folder.clone()));
-                    folder
-                }
+            if modified.is_some() && modified == checked {
+                return None;
             }
+            let folder = folder_setting(&data);
+            // Nieczytelny plik (np. w trakcie zapisu) – kolejna próba przy następnym sprawdzeniu.
+            checked = if folder.is_some() { modified } else { None };
+            folder
         }),
         open: Box::new(open_window),
     };
@@ -396,7 +446,10 @@ pub fn run() -> Result<(), String> {
     drop(_lock);
     // AppImage zaktualizowany pod nową nazwą: wpis autostartu wskazuje już nowy plik – nowa wersja przejmuje odbiór.
     if replaced()
-        && let Some(program) = autostart_entry().and_then(|entry| std::fs::read_to_string(entry).ok()).and_then(|text| entry_program(&text))
+        && let Some(program) = autostart_entry()
+            .and_then(|entry| std::fs::read_to_string(entry).ok())
+            .and_then(|text| entry_exec(&text))
+            .filter(|program| program.is_file())
     {
         let mut command = std::process::Command::new(program);
         command.arg(ARG).env_remove(crate::platform::NEW_WINDOW_ENV);
@@ -410,11 +463,14 @@ fn replaced() -> bool {
     std::env::var_os("APPIMAGE").is_some_and(|path| !Path::new(&path).is_file())
 }
 
-/// Program z wpisu autostartu mostka (`Exec="<plik>" --mostek`).
-fn entry_program(desktop: &str) -> Option<PathBuf> {
-    let exec = desktop.lines().find_map(|line| line.strip_prefix("Exec="))?;
-    let program = exec.strip_prefix('"')?.strip_suffix(&format!("\" {ARG}"))?;
-    (!program.contains('"')).then(|| PathBuf::from(program)).filter(|path| path.is_absolute() && path.is_file())
+/// Program z wpisu autostartu mostka: `Exec="<plik>" --mostek` albo, poprawione ręcznie, `Exec=<plik> --mostek`.
+fn entry_exec(desktop: &str) -> Option<PathBuf> {
+    let exec = desktop.lines().find_map(|line| line.strip_prefix("Exec="))?.trim();
+    let (program, args) = match exec.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?,
+        None => exec.split_once(' ')?,
+    };
+    (args.trim() == ARG).then(|| PathBuf::from(program)).filter(|path| path.is_absolute())
 }
 
 /// Plik programu do uruchamiania: AppImage (ścieżka trwała, nie punkt montowania) albo bieżący plik.
@@ -425,17 +481,22 @@ fn program() -> Result<PathBuf, String> {
     }
 }
 
-/// Proces w tle; po jego końcu wątek go zbiera (bez procesów-zombie).
-fn spawn(mut command: std::process::Command) -> Result<(), String> {
+/// Proces w tle; po jego końcu wątek go zbiera (bez procesów-zombie) i zgłasza, czy zakończył się błędem
+/// przed [`EARLY_EXIT`]. Dłużej działający proces to okno, które już pracuje – jego błąd nie oznacza zgubionych
+/// zdjęć, a ponowienie mogłoby je zdublować.
+fn spawn(mut command: std::process::Command) -> Result<Exit, String> {
     use std::process::Stdio;
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = Instant::now();
     let _ = std::thread::Builder::new().name("asone-child".into()).spawn(move || {
-        let _ = child.wait();
+        let failed = child.wait().is_ok_and(|status| !status.success() && started.elapsed() < EARLY_EXIT);
+        let _ = tx.send(failed);
     });
-    Ok(())
+    Ok(rx)
 }
 
-fn open_window(launch: &LaunchArgs) -> Result<(), String> {
+fn open_window(launch: &LaunchArgs) -> Result<Exit, String> {
     let mut command = std::process::Command::new(program()?);
     command.env_remove(crate::platform::NEW_WINDOW_ENV);
     if let Some(name) = &launch.name {
@@ -485,21 +546,44 @@ fn desktop_entry(program: &Path) -> Option<String> {
     ))
 }
 
-/// „Zainstaluj mostek na stałe”: wpis autostartu i uruchomienie mostka od razu.
-pub fn install() -> Result<(), String> {
-    support()?;
-    let entry = autostart_entry().ok_or_else(|| t!("brak katalogu domowego").to_string())?;
-    let program = program()?;
-    let text = desktop_entry(&program)
+/// Blokada zmian wpisu autostartu – „Zainstaluj”, „Odinstaluj” i aktualizacja AppImage nie nadpisują sobie zmian.
+fn lock_entry(dir: &Path) -> Result<std::fs::File, String> {
+    crate::addons::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(ENTRY_LOCK);
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path);
+    let file = file.map_err(|e| format!("{}: {e}", path.display()))?;
+    file.lock().map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(file)
+}
+
+fn write_entry(entry: &Path, program: &Path) -> Result<(), String> {
+    let text = desktop_entry(program)
         .ok_or_else(|| t!("Ścieżki programu nie da się zapisać w autostarcie: {path}", path = program.display()).to_string())?;
     if let Some(dir) = entry.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let tmp = entry.with_extension("desktop.tmp");
-    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &entry)).map_err(|e| {
+    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, entry)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {e}", entry.display())
-    })?;
+    })
+}
+
+fn paths() -> Result<(PathBuf, PathBuf), String> {
+    let entry = autostart_entry().ok_or_else(|| t!("brak katalogu domowego").to_string())?;
+    let dir = bridge_dir().ok_or_else(|| t!("brak katalogu danych").to_string())?;
+    Ok((entry, dir))
+}
+
+/// „Zainstaluj mostek na stałe”: wpis autostartu i uruchomienie mostka od razu.
+pub fn install() -> Result<(), String> {
+    support()?;
+    let (entry, dir) = paths()?;
+    let program = program()?;
+    {
+        let _lock = lock_entry(&dir)?;
+        write_entry(&entry, &program)?;
+    }
     start()
 }
 
@@ -507,15 +591,46 @@ pub fn install() -> Result<(), String> {
 pub fn start() -> Result<(), String> {
     let mut command = std::process::Command::new(program()?);
     command.arg(ARG).env_remove(crate::platform::NEW_WINDOW_ENV);
-    spawn(command)
+    spawn(command).map(drop)
 }
 
 /// „Odinstaluj”: bez wpisu autostartu mostek kończy się sam w ciągu [`CHECK_EVERY`].
 pub fn uninstall() -> Result<(), String> {
-    let Some(entry) = autostart_entry() else { return Ok(()) };
-    match std::fs::remove_file(&entry) {
+    let (entry, dir) = paths()?;
+    remove_entry(&entry, &dir)
+}
+
+fn remove_entry(entry: &Path, dir: &Path) -> Result<(), String> {
+    let _lock = lock_entry(dir)?;
+    match std::fs::remove_file(entry) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", entry.display())),
         _ => Ok(()),
+    }
+}
+
+/// Aktualizacja AppImage pod nową nazwą: wpis autostartu wskazujący stary plik → nowy. `Ok` także bez wpisu
+/// albo gdy wpis wskazuje inny plik; `Err` – wpis dalej wskazuje stary plik (nie wolno go usuwać).
+pub fn retarget(old: &Path, new: &Path) -> Result<(), String> {
+    if support().is_err() {
+        return Ok(());
+    }
+    let (entry, dir) = paths()?;
+    retarget_entry(&entry, &dir, old, new)
+}
+
+fn retarget_entry(entry: &Path, dir: &Path, old: &Path, new: &Path) -> Result<(), String> {
+    let _lock = lock_entry(dir)?;
+    let text = match std::fs::read_to_string(entry) {
+        Ok(text) => text,
+        // Brak wpisu (np. „Odinstaluj” przed chwilą) – nie ma czego przestawiać ani odtwarzać.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", entry.display())),
+    };
+    match entry_exec(&text) {
+        Some(program) if program == old => write_entry(entry, new),
+        Some(_) => Ok(()),
+        // Nie wiadomo, który plik uruchamia wpis – stary AppImage musi zostać.
+        None => Err(t!("Nie rozpoznano wpisu autostartu: {path}", path = entry.display()).to_string()),
     }
 }
 
@@ -545,14 +660,44 @@ mod tests {
 
     #[test]
     fn program_z_wpisu_autostartu() {
-        let dir = temp_dir("wpis");
-        let program = dir.join("AsOne-0.1.39-x86_64.AppImage");
-        std::fs::write(&program, b"").unwrap();
-        let text = desktop_entry(&program).unwrap();
-        assert_eq!(entry_program(&text), Some(program.clone()));
-        assert_eq!(entry_program(&text.replace(" --mostek", " %F")), None, "nie wpis mostka");
-        std::fs::remove_file(&program).unwrap();
-        assert_eq!(entry_program(&text), None, "pliku już nie ma");
+        let program = Path::new("/home/ja/Programy/AsOne-0.1.39-x86_64.AppImage");
+        let text = desktop_entry(program).unwrap();
+        assert_eq!(entry_exec(&text).as_deref(), Some(program));
+        assert_eq!(entry_exec(&text.replace(" --mostek", " %F")), None, "nie wpis mostka");
+        assert_eq!(entry_exec(&desktop_entry(Path::new("AsOne.AppImage")).unwrap()), None, "ścieżka względna");
+        let unquoted = text.replace(&format!("Exec=\"{}\"", program.display()), &format!("Exec={}", program.display()));
+        assert_eq!(entry_exec(&unquoted).as_deref(), Some(program), "bez cudzysłowu");
+    }
+
+    #[test]
+    fn wpis_autostartu_przy_aktualizacji() {
+        let dir = temp_dir("aktualizacja");
+        let (entry, locks) = (dir.join("autostart").join("mostek.desktop"), dir.join("mostek"));
+        let (old, new) = (Path::new("/d/AsOne-0.1.38-x86_64.AppImage"), Path::new("/d/AsOne-0.1.39-x86_64.AppImage"));
+        // Brak wpisu (mostek nie zainstalowany albo „Odinstaluj” przed chwilą) – aktualizacja go nie tworzy.
+        retarget_entry(&entry, &locks, old, new).unwrap();
+        assert!(!entry.exists());
+        write_entry(&entry, old).unwrap();
+        retarget_entry(&entry, &locks, old, new).unwrap();
+        assert_eq!(entry_exec(&std::fs::read_to_string(&entry).unwrap()).as_deref(), Some(new));
+        // Wpis wskazuje inny plik – bez zmian.
+        retarget_entry(&entry, &locks, old, Path::new("/d/inny.AppImage")).unwrap();
+        assert_eq!(entry_exec(&std::fs::read_to_string(&entry).unwrap()).as_deref(), Some(new));
+        // Nowej ścieżki nie da się zapisać w `Exec=` – błąd, wpis dalej wskazuje dotychczasowy plik.
+        assert!(retarget_entry(&entry, &locks, new, Path::new("/d/z$/AsOne.AppImage")).is_err());
+        assert_eq!(entry_exec(&std::fs::read_to_string(&entry).unwrap()).as_deref(), Some(new));
+        // Wpis bez cudzysłowu też się przestawia; nierozpoznany – błąd, stary plik zostaje.
+        std::fs::write(&entry, format!("[Desktop Entry]\nExec={} --mostek\n", new.display())).unwrap();
+        retarget_entry(&entry, &locks, new, old).unwrap();
+        assert_eq!(entry_exec(&std::fs::read_to_string(&entry).unwrap()).as_deref(), Some(old));
+        std::fs::write(&entry, "[Desktop Entry]\nExec=asone\n").unwrap();
+        assert!(retarget_entry(&entry, &locks, old, new).is_err());
+        write_entry(&entry, new).unwrap();
+        // „Odinstaluj” i potem aktualizacja: wpis nie wraca.
+        remove_entry(&entry, &locks).unwrap();
+        retarget_entry(&entry, &locks, new, old).unwrap();
+        assert!(!entry.exists());
+        remove_entry(&entry, &locks).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -572,16 +717,24 @@ mod tests {
     #[test]
     fn folder_z_ustawien_okna() {
         let dir = temp_dir("ustawienia");
-        assert_eq!(folder_setting(&dir), "", "bez ustawień – folder domyślny");
+        assert_eq!(folder_setting(&dir).as_deref(), Some(""), "bez ustawień – folder domyślny");
         let settings = crate::settings::Settings { addons_folder: "/zdjecia/z dodatku".into(), ..Default::default() };
         let values = std::collections::HashMap::from([
             (crate::settings::STORAGE_KEY.to_string(), ron::to_string(&settings).unwrap()),
             ("inny".to_string(), "()".to_string()),
         ]);
         std::fs::write(dir.join(APP_RON), ron::to_string(&values).unwrap()).unwrap();
-        assert_eq!(folder_setting(&dir), "/zdjecia/z dodatku");
+        assert_eq!(folder_setting(&dir).as_deref(), Some("/zdjecia/z dodatku"));
+        // Nieczytelny plik albo ustawienia AsOne – mostek zostaje przy ostatnim folderze.
         std::fs::write(dir.join(APP_RON), "uszkodzony").unwrap();
-        assert_eq!(folder_setting(&dir), "");
+        assert_eq!(folder_setting(&dir), None);
+        let values = std::collections::HashMap::from([(crate::settings::STORAGE_KEY.to_string(), "(addons_folder: ".to_string())]);
+        std::fs::write(dir.join(APP_RON), ron::to_string(&values).unwrap()).unwrap();
+        assert_eq!(folder_setting(&dir), None);
+        // Ustawienia bez tego klucza (okno jeszcze nic nie zapisało) – folder domyślny.
+        let values = std::collections::HashMap::from([("inny".to_string(), "()".to_string())]);
+        std::fs::write(dir.join(APP_RON), ron::to_string(&values).unwrap()).unwrap();
+        assert_eq!(folder_setting(&dir).as_deref(), Some(""));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -638,6 +791,13 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Proces okna, który przejął zdjęcia (`false`) albo zakończył się błędem tuż po starcie (`true`).
+    fn exited(failed: bool) -> Exit {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(failed).unwrap();
+        rx
+    }
+
     /// Zgłoszenie HTTP do mostka (bez treści odpowiedzi – tylko status i JSON).
     fn post(port: u16, path: &str, origin: &str, token: Option<&str>, body: &str) -> (u16, serde_json::Value) {
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -665,10 +825,10 @@ mod tests {
         let (opened2, installed2, photos) = (opened.clone(), installed.clone(), dir.join("zdjecia").display().to_string());
         let hooks = Hooks {
             installed: Box::new(move || installed2.load(std::sync::atomic::Ordering::Relaxed)),
-            folder: Box::new(move || photos.clone()),
+            folder: Box::new(move || Some(photos.clone())),
             open: Box::new(move |launch: &LaunchArgs| {
                 opened2.lock().unwrap().push(launch.clone());
-                Ok(())
+                Ok(exited(false))
             }),
         };
         let receiver = ReceiverState::for_test(&data);
@@ -750,7 +910,7 @@ mod tests {
         let (calls2, fail2) = (calls.clone(), fail_first.clone());
         let hooks = Hooks {
             installed: Box::new(|| true),
-            folder: Box::new(String::new),
+            folder: Box::new(|| None),
             open: Box::new(move |l: &LaunchArgs| {
                 calls2.lock().unwrap().push(l.name.clone());
                 let left = fail2.load(std::sync::atomic::Ordering::Relaxed);
@@ -758,7 +918,7 @@ mod tests {
                     fail2.store(left - 1, std::sync::atomic::Ordering::Relaxed);
                     return Err("brak programu".into());
                 }
-                Ok(())
+                Ok(exited(false))
             }),
         };
         let mut bridge = Bridge::new(data.join(DIR), ReceiverState::for_test(&data), hooks);
@@ -786,6 +946,31 @@ mod tests {
     }
 
     #[test]
+    fn mostek_ponawia_gdy_okno_konczy_sie_bledem() {
+        let dir = temp_dir("blad-okna");
+        let data = dir.join("dane");
+        std::fs::create_dir_all(data.join(DIR)).unwrap();
+        // Proces okna startuje, ale pierwszy kończy się błędem tuż po starcie (okno się nie otworzyło).
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let calls2 = calls.clone();
+        let hooks = Hooks {
+            installed: Box::new(|| true),
+            folder: Box::new(|| None),
+            open: Box::new(move |_: &LaunchArgs| Ok(exited(calls2.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0))),
+        };
+        let mut bridge = Bridge::new(data.join(DIR), ReceiverState::for_test(&data), hooks);
+        bridge.deliver(LaunchArgs { paths: Vec::new(), name: Some("Kubek".into()) }, 1);
+        assert!(bridge.tick());
+        assert_eq!(bridge.retry.len(), 1, "błąd okna – zdjęcia czekają na kolejną próbę");
+        bridge.last_check = None;
+        assert!(bridge.tick());
+        assert!(bridge.retry.is_empty() && bridge.watching.is_empty(), "drugie okno przejęło zdjęcia");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+        drop(bridge);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn mostek_otwiera_okno_dla_pytania_bez_okien() {
         let dir = temp_dir("bez-okien");
         let data = dir.join("dane");
@@ -796,13 +981,13 @@ mod tests {
         let (opened2, failed2) = (opened.clone(), failed.clone());
         let hooks = Hooks {
             installed: Box::new(|| true),
-            folder: Box::new(String::new),
+            folder: Box::new(|| None),
             open: Box::new(move |l: &LaunchArgs| {
                 if failed2.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
                     return Err("brak programu".into());
                 }
                 opened2.lock().unwrap().push(l.clone());
-                Ok(())
+                Ok(exited(false))
             }),
         };
         let mut bridge = Bridge::new(data.join(DIR), ReceiverState::for_test(&data), hooks);
@@ -831,8 +1016,64 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(pair.join().unwrap().0, 403);
-        assert_eq!(opened.lock().unwrap().len(), 1, "po udanym otwarciu – bez kolejnych okien");
+        assert_eq!(opened.lock().unwrap().len(), 1, "okno pokazało pytanie – bez kolejnych okien");
         assert_eq!(failed.load(std::sync::atomic::Ordering::Relaxed), 2, "nieudana próba i udana");
+        drop(bridge);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn mostek_otwiera_okno_ponownie_bez_potwierdzenia() {
+        let dir = temp_dir("bez-potwierdzenia");
+        let data = dir.join("dane");
+        std::fs::create_dir_all(data.join(DIR)).unwrap();
+        // Proces startuje, ale pytania nie pokazuje (np. starsza wersja przejęła wywołanie albo okno zamknięto).
+        let opens = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let opens2 = opens.clone();
+        let hooks = Hooks {
+            installed: Box::new(|| true),
+            folder: Box::new(|| None),
+            open: Box::new(move |_: &LaunchArgs| {
+                opens2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(exited(false))
+            }),
+        };
+        let mut bridge = Bridge::new(data.join(DIR), ReceiverState::for_test(&data), hooks);
+        assert!(bridge.tick());
+        let port = bridge.receiver.port_for_test().unwrap();
+        let origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+        let pair = std::thread::spawn(move || post(port, "/pair", origin, None, r#"{"browser":"Chrome"}"#));
+        let count = || opens.load(std::sync::atomic::Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while count() == 0 {
+            assert!(bridge.tick());
+            assert!(Instant::now() < deadline, "mostek nie otworzył okna");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Przed OPEN_GRACE – bez kolejnego okna.
+        assert!(bridge.tick());
+        assert_eq!(count(), 1);
+        // Okno, które pokazuje pytanie (świeże potwierdzenie), wstrzymuje kolejne próby także po OPEN_GRACE.
+        let mut window = WindowSide::in_dir(data.join(DIR));
+        let question = window.question().expect("okno widzi pytanie");
+        bridge.side.published.as_mut().unwrap().next_open = Instant::now();
+        assert!(bridge.tick());
+        assert_eq!(count(), 1);
+        // Okno zamknięte bez odpowiedzi (potwierdzenie wygasło) – kolejne okno, najwyżej PAIR_OPENS razy.
+        let old = std::time::SystemTime::now() - SEEN_FRESH - Duration::from_secs(1);
+        std::fs::File::options().write(true).open(data.join(DIR).join(SEEN)).unwrap().set_modified(old).unwrap();
+        for _ in 0..PAIR_OPENS + 2 {
+            bridge.side.published.as_mut().unwrap().next_open = Instant::now();
+            assert!(bridge.tick());
+        }
+        assert_eq!(count(), PAIR_OPENS);
+        assert!(window.answer(question.id, true));
+        while !pair.is_finished() {
+            assert!(bridge.tick());
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(pair.join().unwrap().0, 200);
         drop(bridge);
         std::fs::remove_dir_all(&dir).unwrap();
     }
