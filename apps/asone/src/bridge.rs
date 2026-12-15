@@ -16,8 +16,9 @@
 //! - Działa jedna kopia: blokada pliku [`LOCK`]. Po tej samej blokadzie okno poznaje, że mostek działa.
 //! - Linux i FreeBSD: autostart to plik `.desktop` w `~/.config/autostart` – uruchamiany w sesji pulpitu, więc
 //!   mostek może otwierać okna. „Odinstaluj” usuwa wpis, a mostek kończy się sam w ciągu [`CHECK_EVERY`].
-//!   Aktualizacja AppImage przestawia wpis na nowy plik ([`retarget`]). Zmiany wpisu idą pod blokadą
-//!   [`ENTRY_LOCK`], więc przestawienie nie przywraca wpisu usuniętego w tej samej chwili.
+//!   Wpis wyłączony w ustawieniach pulpitu ([`entry_enabled`]) to mostek odinstalowany. Aktualizacja AppImage
+//!   przestawia wiersz `Exec=` na nowy plik i usuwa stary ([`replace_program`]) pod blokadą [`ENTRY_LOCK`],
+//!   wspólną z „Zainstaluj” i „Odinstaluj”. Mostek po podmianie swojego pliku ([`stamp`]) uruchamia nową wersję.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -307,8 +308,8 @@ struct Bridge {
     last_check: Option<Instant>,
     /// Zdjęcia, dla których nie udało się otworzyć okna, i liczba prób – ponawiane co [`CHECK_EVERY`].
     retry: Vec<(LaunchArgs, u32)>,
-    /// Uruchomione okna ze zdjęciami, które mogą jeszcze zakończyć się błędem (do [`EARLY_EXIT`]).
-    watching: Vec<(LaunchArgs, u32, Exit)>,
+    /// Uruchomione okna ze zdjęciami, które mogą jeszcze zakończyć się błędem (do [`EARLY_EXIT`] od startu).
+    watching: Vec<(LaunchArgs, u32, Exit, Instant)>,
 }
 
 impl Bridge {
@@ -320,7 +321,7 @@ impl Bridge {
     /// Okno ze zdjęciami; po błędzie zgłoszenie czeka na kolejną próbę (dodatek dostał już odpowiedź).
     fn deliver(&mut self, launch: LaunchArgs, tries: u32) {
         match (self.hooks.open)(&launch) {
-            Ok(exit) => self.watching.push((launch, tries, exit)),
+            Ok(exit) => self.watching.push((launch, tries, exit, Instant::now())),
             Err(e) => self.failed(launch, tries, &e),
         }
     }
@@ -335,12 +336,14 @@ impl Bridge {
 
     /// Okna, których proces zakończył się błędem tuż po starcie – zdjęcia do ponownej próby.
     fn check_exits(&mut self) {
-        for (launch, tries, exit) in std::mem::take(&mut self.watching) {
+        for (launch, tries, exit, started) in std::mem::take(&mut self.watching) {
             match exit.try_recv() {
                 Ok(true) => self.failed(launch, tries, t!("okno zakończyło się błędem")),
-                Err(std::sync::mpsc::TryRecvError::Empty) => self.watching.push((launch, tries, exit)),
-                // Okno przejęło zdjęcia (albo działa dłużej niż EARLY_EXIT).
-                Ok(false) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) if started.elapsed() < EARLY_EXIT => {
+                    self.watching.push((launch, tries, exit, started))
+                }
+                // Okno przejęło zdjęcia albo działa dłużej niż EARLY_EXIT (już pracuje).
+                _ => {}
             }
         }
     }
@@ -402,6 +405,14 @@ impl Bridge {
     fn finish(&mut self) {
         self.receiver.sync(false, "", &NoWake);
         let pending: Vec<_> = std::iter::from_fn(|| self.receiver.try_recv()).collect();
+        // Okna uruchomione przed chwilą mogą jeszcze zakończyć się błędem – ich zdjęcia też dostają ostatnią próbę.
+        loop {
+            self.check_exits();
+            if self.watching.is_empty() {
+                break;
+            }
+            std::thread::sleep(TICK);
+        }
         for launch in std::mem::take(&mut self.retry).into_iter().map(|(launch, _)| launch).chain(pending) {
             self.deliver(launch, OPEN_TRIES);
         }
@@ -422,10 +433,21 @@ pub fn run() -> Result<(), String> {
     crate::addons::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let lock = dir.join(LOCK);
     let Some(_lock) = acquire_retrying(&lock).map_err(|e| format!("{}: {e}", lock.display()))? else { return Ok(()) };
+    // Plik, z którego działa mostek (nie ten, którym otwiera okna – [`program`] przy usuniętym AppImage bierze
+    // nowy z wpisu): po jego podmianie albo usunięciu (aktualizacja, także pod tą samą nazwą) odbiór przejmuje
+    // nowa wersja z wpisu autostartu.
+    let origin = own_program().map(|path| {
+        let stamp = stamp(&path);
+        (path, stamp)
+    });
+    let replaced = move || origin.as_ref().is_some_and(|(path, at_start)| changed_since(path, *at_start));
     // Ustawienia okna czytane od nowa tylko po zmianie pliku.
     let mut checked: Option<std::time::SystemTime> = None;
     let hooks = Hooks {
-        installed: Box::new(|| installed() && !replaced()),
+        installed: Box::new({
+            let replaced = replaced.clone();
+            move || installed() && !replaced()
+        }),
         folder: Box::new(move || {
             let modified = std::fs::metadata(data.join(APP_RON)).and_then(|m| m.modified()).ok();
             if modified.is_some() && modified == checked {
@@ -444,28 +466,50 @@ pub fn run() -> Result<(), String> {
     }
     drop(bridge);
     drop(_lock);
-    // AppImage zaktualizowany pod nową nazwą: wpis autostartu wskazuje już nowy plik – nowa wersja przejmuje odbiór.
-    if replaced()
+    // Następca z wpisu autostartu: program zaktualizowany (wpis wskazuje nowy plik albo ten sam, podmieniony)
+    // albo mostek zainstalowany ponownie, zanim ten skończył pracę – nowa kopia nie dostała wtedy blokady.
+    // Zwykłe „Odinstaluj”: wpisu nie ma, mostek po prostu się kończy.
+    if (replaced() || installed())
         && let Some(program) = autostart_entry()
             .and_then(|entry| std::fs::read_to_string(entry).ok())
             .and_then(|text| entry_exec(&text))
             .filter(|program| program.is_file())
     {
         let mut command = std::process::Command::new(program);
-        command.arg(ARG).env_remove(crate::platform::NEW_WINDOW_ENV);
+        // Bez `APPIMAGE` starej wersji: następca bez niej uznałby się za usunięty i uruchamiał kolejnego
+        // (AppImage ustawia ją sobie sam).
+        command.arg(ARG).env_remove(crate::platform::NEW_WINDOW_ENV).env_remove("APPIMAGE");
         spawn(command)?;
     }
     Ok(())
 }
 
-/// Plik AppImage, z którego działa mostek, zniknął (aktualizacja pod nową nazwą).
-fn replaced() -> bool {
-    std::env::var_os("APPIMAGE").is_some_and(|path| !Path::new(&path).is_file())
+/// Odcisk pliku programu: rozmiar i czas zmiany (`None` – pliku nie ma). Inny niż na starcie – program podmieniono.
+fn stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+/// Plik, z którego działa ten proces: AppImage (także już usunięty) albo bieżący plik programu.
+fn own_program() -> Option<PathBuf> {
+    std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok())
+}
+
+/// Program podmieniony albo usunięty od startu; `at_start` – odcisk ze startu (`None` – pliku już wtedy nie było,
+/// np. aktualizacja usunęła go tuż po uruchomieniu mostka).
+fn changed_since(path: &Path, at_start: Option<(u64, std::time::SystemTime)>) -> bool {
+    at_start.is_none() || stamp(path) != at_start
+}
+
+/// Klucz i wartość wiersza wpisu `.desktop`; spacje wokół `=` się pomija (jak w specyfikacji wpisów pulpitu).
+fn entry_key_value(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once('=')?;
+    Some((key.trim(), value.trim()))
 }
 
 /// Program z wpisu autostartu mostka: `Exec="<plik>" --mostek` albo, poprawione ręcznie, `Exec=<plik> --mostek`.
 fn entry_exec(desktop: &str) -> Option<PathBuf> {
-    let exec = desktop.lines().find_map(|line| line.strip_prefix("Exec="))?.trim();
+    let exec = desktop.lines().filter_map(entry_key_value).find_map(|(key, value)| (key == "Exec").then_some(value))?;
     let (program, args) = match exec.strip_prefix('"') {
         Some(quoted) => quoted.split_once('"')?,
         None => exec.split_once(' ')?,
@@ -473,12 +517,20 @@ fn entry_exec(desktop: &str) -> Option<PathBuf> {
     (args.trim() == ARG).then(|| PathBuf::from(program)).filter(|path| path.is_absolute())
 }
 
-/// Plik programu do uruchamiania: AppImage (ścieżka trwała, nie punkt montowania) albo bieżący plik.
+/// Plik programu do uruchamiania: AppImage (ścieżka trwała, nie punkt montowania) albo bieżący plik. Gdy
+/// AppImage zniknął (aktualizacja pod nową nazwą) – program z wpisu autostartu, nigdy punkt montowania.
 fn program() -> Result<PathBuf, String> {
-    match crate::update::appimage_path() {
-        Some(path) => Ok(path),
-        None => std::env::current_exe().map_err(|e| e.to_string()),
+    let Some(appimage) = std::env::var_os("APPIMAGE").map(PathBuf::from) else {
+        return std::env::current_exe().map_err(|e| e.to_string());
+    };
+    if appimage.is_file() {
+        return Ok(appimage);
     }
+    autostart_entry()
+        .and_then(|entry| std::fs::read_to_string(entry).ok())
+        .and_then(|text| entry_exec(&text))
+        .filter(|program| program.is_file())
+        .ok_or_else(|| t!("Plik AsOne zniknął (aktualizacja?) – uruchom AsOne ponownie: {path}", path = appimage.display()).to_string())
 }
 
 /// Proces w tle; po jego końcu wątek go zbiera (bez procesów-zombie) i zgłasza, czy zakończył się błędem
@@ -530,16 +582,30 @@ pub fn autostart_entry() -> Option<PathBuf> {
     Some(config.join("autostart").join("io.github.lucasterg.AsOne.mostek.desktop"))
 }
 
-/// Mostek zainstalowany (jest wpis autostartu).
+/// Mostek zainstalowany: jest wpis autostartu i pulpit go nie wyłączył.
 pub fn installed() -> bool {
-    support().is_ok() && autostart_entry().is_some_and(|path| path.is_file())
+    support().is_ok() && autostart_entry().and_then(|path| std::fs::read_to_string(path).ok()).is_some_and(|text| entry_enabled(&text))
+}
+
+/// Wpis nie jest wyłączony w ustawieniach pulpitu (`Hidden=true`, `X-GNOME-Autostart-enabled=false`).
+fn entry_enabled(desktop: &str) -> bool {
+    !desktop.lines().filter_map(entry_key_value).any(|(key, value)| {
+        (key == "Hidden" && value.eq_ignore_ascii_case("true"))
+            || (key == "X-GNOME-Autostart-enabled" && value.eq_ignore_ascii_case("false"))
+    })
+}
+
+/// Wiersz `Exec=` mostka; `None` – ścieżki nie da się bezpiecznie zapisać w `Exec=`.
+fn exec_line(program: &Path) -> Option<String> {
+    let program = program.to_str().filter(|p| !p.contains(['"', '`', '$', '\\', '%', '\n']))?;
+    Some(format!("Exec=\"{program}\" {ARG}"))
 }
 
 /// Treść wpisu autostartu; `None` – ścieżki nie da się bezpiecznie zapisać w `Exec=`.
 fn desktop_entry(program: &Path) -> Option<String> {
-    let program = program.to_str().filter(|p| !p.contains(['"', '`', '$', '\\', '%', '\n']))?;
+    let exec = exec_line(program)?;
     Some(format!(
-        "[Desktop Entry]\nType=Application\nName={name}\nComment={comment}\nExec=\"{program}\" {ARG}\n\
+        "[Desktop Entry]\nType=Application\nName={name}\nComment={comment}\n{exec}\n\
          Icon=io.github.lucasterg.AsOne\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
         name = t!("AsOne – zdjęcia z przeglądarki"),
         comment = t!("Odbiera zdjęcia z dodatku przeglądarki, także gdy okno AsOne jest zamknięte"),
@@ -556,9 +622,16 @@ fn lock_entry(dir: &Path) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+fn unsafe_path(program: &Path) -> String {
+    t!("Ścieżki programu nie da się zapisać w autostarcie: {path}", path = program.display()).to_string()
+}
+
 fn write_entry(entry: &Path, program: &Path) -> Result<(), String> {
-    let text = desktop_entry(program)
-        .ok_or_else(|| t!("Ścieżki programu nie da się zapisać w autostarcie: {path}", path = program.display()).to_string())?;
+    write_text(entry, &desktop_entry(program).ok_or_else(|| unsafe_path(program))?)
+}
+
+/// Zapis przez plik tymczasowy i zamianę nazwy – przerwany zapis nie zostawia uciętego wpisu.
+fn write_text(entry: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = entry.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -579,9 +652,14 @@ fn paths() -> Result<(PathBuf, PathBuf), String> {
 pub fn install() -> Result<(), String> {
     support()?;
     let (entry, dir) = paths()?;
-    let program = program()?;
     {
+        // Program ustalany pod blokadą: aktualizacja usuwa stary plik pod tą samą blokadą, więc wpis nie wskaże
+        // usuniętego pliku.
         let _lock = lock_entry(&dir)?;
+        let program = program()?;
+        if !program.is_file() {
+            return Err(unsafe_path(&program));
+        }
         write_entry(&entry, &program)?;
     }
     start()
@@ -608,28 +686,47 @@ fn remove_entry(entry: &Path, dir: &Path) -> Result<(), String> {
     }
 }
 
-/// Aktualizacja AppImage pod nową nazwą: wpis autostartu wskazujący stary plik → nowy. `Ok` także bez wpisu
-/// albo gdy wpis wskazuje inny plik; `Err` – wpis dalej wskazuje stary plik (nie wolno go usuwać).
-pub fn retarget(old: &Path, new: &Path) -> Result<(), String> {
-    if support().is_err() {
-        return Ok(());
+/// Aktualizacja AppImage pod nową nazwą: wpis autostartu wskazujący stary plik → nowy, potem usunięcie starego
+/// pliku – pod blokadą wpisu, więc „Zainstaluj” w tej samej chwili nie zapisze wpisu na usuwany plik. `Err` –
+/// wpisu nie dało się przestawić albo rozpoznać: stary plik zostaje (wpis dalej działa).
+pub fn replace_program(old: &Path, new: &Path) -> Result<(), String> {
+    match (support(), paths()) {
+        (Ok(()), Ok((entry, dir))) => replace_in_entry(&entry, &dir, old, new),
+        _ => {
+            let _ = std::fs::remove_file(old);
+            Ok(())
+        }
     }
-    let (entry, dir) = paths()?;
-    retarget_entry(&entry, &dir, old, new)
 }
 
-fn retarget_entry(entry: &Path, dir: &Path, old: &Path, new: &Path) -> Result<(), String> {
+fn replace_in_entry(entry: &Path, dir: &Path, old: &Path, new: &Path) -> Result<(), String> {
     let _lock = lock_entry(dir)?;
+    retarget_locked(entry, old, new)?;
+    let _ = std::fs::remove_file(old);
+    Ok(())
+}
+
+/// Przestawia tylko wiersz `Exec=` – reszta wpisu (np. autostart wyłączony w ustawieniach pulpitu) zostaje.
+/// `Ok` także bez wpisu (np. „Odinstaluj” przed chwilą – wpis nie wraca) i gdy wpis wskazuje inny plik.
+fn retarget_locked(entry: &Path, old: &Path, new: &Path) -> Result<(), String> {
     let text = match std::fs::read_to_string(entry) {
         Ok(text) => text,
-        // Brak wpisu (np. „Odinstaluj” przed chwilą) – nie ma czego przestawiać ani odtwarzać.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("{}: {e}", entry.display())),
     };
     match entry_exec(&text) {
-        Some(program) if program == old => write_entry(entry, new),
+        Some(program) if program == old => {
+            let exec = exec_line(new).ok_or_else(|| unsafe_path(new))?;
+            let mut updated = String::with_capacity(text.len() + 16);
+            for line in text.lines() {
+                let is_exec = entry_key_value(line).is_some_and(|(key, _)| key == "Exec");
+                updated.push_str(if is_exec { &exec } else { line });
+                updated.push('\n');
+            }
+            write_text(entry, &updated)
+        }
         Some(_) => Ok(()),
-        // Nie wiadomo, który plik uruchamia wpis – stary AppImage musi zostać.
+        // Nie wiadomo, który plik uruchamia wpis – stary plik musi zostać.
         None => Err(t!("Nie rozpoznano wpisu autostartu: {path}", path = entry.display()).to_string()),
     }
 }
@@ -667,37 +764,92 @@ mod tests {
         assert_eq!(entry_exec(&desktop_entry(Path::new("AsOne.AppImage")).unwrap()), None, "ścieżka względna");
         let unquoted = text.replace(&format!("Exec=\"{}\"", program.display()), &format!("Exec={}", program.display()));
         assert_eq!(entry_exec(&unquoted).as_deref(), Some(program), "bez cudzysłowu");
+        let spaced = text.replace("Exec=", "Exec = ");
+        assert_eq!(entry_exec(&spaced).as_deref(), Some(program), "spacje wokół =");
+        assert_eq!(entry_exec(&text.replace("Exec=", "# Exec=")), None, "komentarz");
     }
 
     #[test]
     fn wpis_autostartu_przy_aktualizacji() {
         let dir = temp_dir("aktualizacja");
         let (entry, locks) = (dir.join("autostart").join("mostek.desktop"), dir.join("mostek"));
-        let (old, new) = (Path::new("/d/AsOne-0.1.38-x86_64.AppImage"), Path::new("/d/AsOne-0.1.39-x86_64.AppImage"));
-        // Brak wpisu (mostek nie zainstalowany albo „Odinstaluj” przed chwilą) – aktualizacja go nie tworzy.
-        retarget_entry(&entry, &locks, old, new).unwrap();
-        assert!(!entry.exists());
-        write_entry(&entry, old).unwrap();
-        retarget_entry(&entry, &locks, old, new).unwrap();
-        assert_eq!(entry_exec(&std::fs::read_to_string(&entry).unwrap()).as_deref(), Some(new));
-        // Wpis wskazuje inny plik – bez zmian.
-        retarget_entry(&entry, &locks, old, Path::new("/d/inny.AppImage")).unwrap();
-        assert_eq!(entry_exec(&std::fs::read_to_string(&entry).unwrap()).as_deref(), Some(new));
-        // Nowej ścieżki nie da się zapisać w `Exec=` – błąd, wpis dalej wskazuje dotychczasowy plik.
-        assert!(retarget_entry(&entry, &locks, new, Path::new("/d/z$/AsOne.AppImage")).is_err());
-        assert_eq!(entry_exec(&std::fs::read_to_string(&entry).unwrap()).as_deref(), Some(new));
-        // Wpis bez cudzysłowu też się przestawia; nierozpoznany – błąd, stary plik zostaje.
-        std::fs::write(&entry, format!("[Desktop Entry]\nExec={} --mostek\n", new.display())).unwrap();
-        retarget_entry(&entry, &locks, new, old).unwrap();
-        assert_eq!(entry_exec(&std::fs::read_to_string(&entry).unwrap()).as_deref(), Some(old));
+        let read = || entry_exec(&std::fs::read_to_string(&entry).unwrap());
+        let file = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, b"AppImage").unwrap();
+            path
+        };
+        // Brak wpisu (mostek nie zainstalowany albo „Odinstaluj” przed chwilą) – aktualizacja go nie tworzy,
+        // stary plik znika.
+        let (old, new) = (file("AsOne-0.1.38-x86_64.AppImage"), file("AsOne-0.1.39-x86_64.AppImage"));
+        replace_in_entry(&entry, &locks, &old, &new).unwrap();
+        assert!(!entry.exists() && !old.exists());
+        // Wpis na stary plik – przestawiony na nowy, stary plik znika.
+        let old = file("AsOne-0.1.38-x86_64.AppImage");
+        write_entry(&entry, &old).unwrap();
+        replace_in_entry(&entry, &locks, &old, &new).unwrap();
+        assert_eq!(read().as_deref(), Some(new.as_path()));
+        assert!(!old.exists());
+        // Wpis wskazuje inny plik – wpis bez zmian, stary plik znika.
+        let old = file("AsOne-0.1.38-x86_64.AppImage");
+        replace_in_entry(&entry, &locks, &old, Path::new("/d/inny.AppImage")).unwrap();
+        assert_eq!(read().as_deref(), Some(new.as_path()));
+        assert!(!old.exists());
+        // Nowej ścieżki nie da się zapisać w `Exec=` – błąd, wpis i stary plik zostają.
+        assert!(replace_in_entry(&entry, &locks, &new, Path::new("/d/z$/AsOne.AppImage")).is_err());
+        assert_eq!(read().as_deref(), Some(new.as_path()));
+        assert!(new.exists());
+        // Wpis bez cudzysłowu i ze spacjami wokół `=` też się przestawia; reszta wpisu (autostart wyłączony
+        // w pulpicie) zostaje.
+        std::fs::write(&entry, format!("[Desktop Entry]\nExec = {} --mostek\nHidden = true\n", new.display())).unwrap();
+        replace_in_entry(&entry, &locks, &new, &old).unwrap();
+        let text = std::fs::read_to_string(&entry).unwrap();
+        assert_eq!(entry_exec(&text).as_deref(), Some(old.as_path()));
+        assert_eq!(text.lines().filter(|line| line.contains("Exec")).count(), 1, "jeden wiersz Exec: {text}");
+        assert!(!entry_enabled(&text), "wyłączony autostart dalej wyłączony");
+        // Nierozpoznany wpis – błąd, stary plik zostaje.
+        let old = file("AsOne-0.1.38-x86_64.AppImage");
         std::fs::write(&entry, "[Desktop Entry]\nExec=asone\n").unwrap();
-        assert!(retarget_entry(&entry, &locks, old, new).is_err());
-        write_entry(&entry, new).unwrap();
+        assert!(replace_in_entry(&entry, &locks, &old, &new).is_err());
+        assert!(old.exists());
         // „Odinstaluj” i potem aktualizacja: wpis nie wraca.
         remove_entry(&entry, &locks).unwrap();
-        retarget_entry(&entry, &locks, new, old).unwrap();
+        replace_in_entry(&entry, &locks, &old, &new).unwrap();
         assert!(!entry.exists());
         remove_entry(&entry, &locks).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wpis_wylaczony_w_pulpicie() {
+        let text = desktop_entry(Path::new("/d/AsOne.AppImage")).unwrap();
+        assert!(entry_enabled(&text));
+        assert!(!entry_enabled(&format!("{text}Hidden=true\n")));
+        assert!(!entry_enabled(&text.replace("X-GNOME-Autostart-enabled=true", "X-GNOME-Autostart-enabled=false")));
+        // Spacje wokół `=` są dozwolone w specyfikacji wpisów pulpitu.
+        assert!(!entry_enabled(&format!("{text}Hidden = true\n")));
+        assert!(!entry_enabled(&text.replace("X-GNOME-Autostart-enabled=true", "X-GNOME-Autostart-enabled = false")));
+        assert!(entry_enabled(&format!("{text}Hidden=false\n# Hidden=true\n")));
+    }
+
+    #[test]
+    fn odcisk_programu() {
+        let dir = temp_dir("odcisk");
+        let path = dir.join("AsOne.AppImage");
+        std::fs::write(&path, b"stara wersja").unwrap();
+        let before = stamp(&path);
+        assert!(before.is_some());
+        assert_eq!(stamp(&path), before, "bez zmian – ten sam program");
+        // Aktualizacja pod tą samą nazwą: nowy plik zamiast starego.
+        std::fs::write(dir.join("nowy"), b"nowa wersja programu").unwrap();
+        std::fs::rename(dir.join("nowy"), &path).unwrap();
+        assert_ne!(stamp(&path), before);
+        assert!(changed_since(&path, before));
+        assert!(!changed_since(&path, stamp(&path)), "nowa wersja – bez zmian od swojego startu");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(stamp(&path), None, "plik zniknął");
+        assert!(changed_since(&path, before));
+        assert!(changed_since(&path, None), "pliku nie było już na starcie – odbiór przejmuje następca");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -966,6 +1118,30 @@ mod tests {
         assert!(bridge.tick());
         assert!(bridge.retry.is_empty() && bridge.watching.is_empty(), "drugie okno przejęło zdjęcia");
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+        drop(bridge);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn odinstalowanie_ponawia_okno_ktore_zakonczylo_sie_bledem() {
+        let dir = temp_dir("blad-przy-koncu");
+        let data = dir.join("dane");
+        std::fs::create_dir_all(data.join(DIR)).unwrap();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let installed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (calls2, installed2) = (calls.clone(), installed.clone());
+        let hooks = Hooks {
+            installed: Box::new(move || installed2.load(std::sync::atomic::Ordering::Relaxed)),
+            folder: Box::new(|| None),
+            open: Box::new(move |_: &LaunchArgs| Ok(exited(calls2.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0))),
+        };
+        let mut bridge = Bridge::new(data.join(DIR), ReceiverState::for_test(&data), hooks);
+        // Okno kończy się błędem tuż przed „Odinstaluj” – zanim mostek to zauważył.
+        bridge.deliver(LaunchArgs { paths: Vec::new(), name: Some("Kubek".into()) }, 1);
+        installed.store(false, std::sync::atomic::Ordering::Relaxed);
+        bridge.last_check = None;
+        assert!(!bridge.tick());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2, "ostatnia próba po błędzie okna");
         drop(bridge);
         std::fs::remove_dir_all(&dir).unwrap();
     }

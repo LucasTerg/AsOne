@@ -104,16 +104,20 @@ Opcja „Odbieraj zdjęcia z przeglądarki” dotyczy tylko okna – mostek dzia
 - Linux i FreeBSD: „Zainstaluj” dodaje wpis autostartu pulpitu `io.github.lucasterg.AsOne.mostek.desktop`
   (`Exec="<AsOne>" --mostek`) w `$XDG_CONFIG_HOME/autostart`, gdy `XDG_CONFIG_HOME` to ścieżka
   bezwzględna, a inaczej w `~/.config/autostart`, i od razu uruchamia mostek. „Odinstaluj” usuwa wpis,
-  a mostek kończy pracę w ciągu 2 s.
-- Aktualizacja AppImage pod nową nazwą przestawia wpis na nowy plik, a działający mostek przechodzi na
-  nową wersję. Wpis zmienia się pod tą samą blokadą co przy „Zainstaluj” i „Odinstaluj”, więc
-  aktualizacja nie przywraca wpisu usuniętego w tej samej chwili. Gdy wpisu nie da się przestawić, stary
-  plik AppImage zostaje i mostek działa dalej ze starej wersji.
+  a mostek kończy pracę w ciągu 2 s. Tak samo działa wyłączenie wpisu w ustawieniach pulpitu
+  (`Hidden=true` albo `X-GNOME-Autostart-enabled=false`) – Preferencje pokazują wtedy „Nie zainstalowany”.
+- Aktualizacja AppImage pod nową nazwą przestawia w wpisie tylko wiersz `Exec=` (wyłączony wpis zostaje
+  wyłączony) i usuwa stary plik. Robi to pod tą samą blokadą co „Zainstaluj” i „Odinstaluj”, więc nie
+  przywraca wpisu usuniętego w tej samej chwili, a „Zainstaluj” nie zapisze wpisu na usuwany plik. Gdy
+  wpisu nie da się przestawić albo rozpoznać, stary plik AppImage zostaje i mostek działa dalej.
+- Działający mostek zauważa podmianę swojego pliku (także aktualizację pod tą samą nazwą: inny rozmiar
+  albo czas zmiany), kończy pracę i uruchamia nową wersję z wpisu autostartu.
 - Windows, macOS i wersja Flatpak jeszcze tego nie mają.
 - Zdjęcia: mostek zapisuje je i uruchamia `asone --name <nazwa> -- <pliki>` – z „Jednym oknem programu”
   trafiają do otwartego okna, inaczej otwiera się nowe. Gdy procesu nie da się uruchomić albo kończy się
   błędem w ciągu 10 s (okno się nie otworzyło), mostek próbuje ponownie co 2 s, najwyżej 5 razy. Przy
-  odinstalowaniu najpierw przestaje przyjmować zdjęcia, a te już przyjęte jeszcze otwiera.
+  odinstalowaniu najpierw przestaje przyjmować zdjęcia, czeka (najwyżej 10 s) na wynik okien uruchomionych
+  przed chwilą, a zdjęcia już przyjęte albo z okna, które zakończyło się błędem, jeszcze raz otwiera.
 - „Połącz z AsOne”: mostek pyta w oknie AsOne. Pytanie trafia do plików w katalogu `mostek` w katalogu
   danych (prawa tylko dla właściciela). Każde otwarte okno je pokazuje i co sekundę potwierdza, że je
   pokazuje. Mostek otwiera nowe okno, gdy żadne okno nie pokaże pytania w ciągu 1,5 s albo gdy

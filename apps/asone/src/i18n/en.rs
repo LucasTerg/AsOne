@@ -804,6 +804,7 @@ pub static EN: &[(&str, &str)] = &[
     ("Nie udało się otworzyć okna AsOne: {e}", "Could not open the AsOne window: {e}"),
     ("okno zakończyło się błędem", "the window exited with an error"),
     ("Nie rozpoznano wpisu autostartu: {path}", "Unrecognized autostart entry: {path}"),
+    ("Plik AsOne zniknął (aktualizacja?) – uruchom AsOne ponownie: {path}", "The AsOne file is gone (update?) – start AsOne again: {path}"),
     ("W tym systemie mostek na stałe jeszcze nie działa.", "The permanent bridge does not work on this system yet."),
     ("W wersji Flatpak mostek na stałe jeszcze nie działa.", "The permanent bridge does not work in the Flatpak version yet."),
     ("AsOne – zdjęcia z przeglądarki", "AsOne – photos from the browser"),
