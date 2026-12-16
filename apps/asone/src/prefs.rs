@@ -2,6 +2,7 @@
 
 use egui::{RichText, Ui, vec2};
 
+use crate::addon_store::{ADDONS, Addon, Download, Icon, Source};
 use crate::settings::{
     AiModel, BarStyle, CanvasColor, DateFormatPref, DatePositionPref, EditModel, HideItem, ModelFile, PrefsSection, SeparatorPref,
     Settings, TabTitle, UI_SCALES,
@@ -36,6 +37,8 @@ pub struct PrefsResult {
     pub pick_addons_folder: bool,
     /// Mostek na stałe: zainstaluj, uruchom albo odinstaluj (od razu, bez „Zastosuj”).
     pub bridge: Option<BridgeAction>,
+    /// „Pobierz” plik dodatku (numer na liście `addon_store::ADDONS`).
+    pub download_addon: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +78,8 @@ pub struct AddonsView {
     pub paired: PairedList,
     pub default_folder: String,
     pub bridge: BridgeView,
+    /// Pobieranie pliku dodatku: numer na liście `addon_store::ADDONS` i stan.
+    pub download: (usize, Download),
 }
 
 /// Lista w Preferencjach: połączone dodatki i błąd odczytu katalogu połączeń. Token wklejony ręcznie jest
@@ -460,9 +465,12 @@ fn addons_page(ui: &mut Ui, s: &mut Settings, view: Option<&AddonsView>, result:
     let pal = theme::p();
     ui.heading(t!("Dodatki przeglądarki"));
     ui.add_space(4.0);
-    ui.label(t!("Dodatek AsOne do Chrome, Brave i Chromium wysyła zaznaczone na stronie zdjęcia i nazwę produktu prosto do tego okna."));
+    ui.label(t!("Dodatek AsOne wysyła zdjęcia zaznaczone na stronie albo w wiadomości i nazwę produktu prosto do tego okna."));
     ui.add_space(6.0);
     egui::Grid::new("prefs_addons").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
+        if let Some(view) = view {
+            row(ui, t!("Pobierz dodatek"), |ui| store_rows(ui, &view.download, result));
+        }
         row(ui, "", |ui| {
             ui.checkbox(&mut s.addons_receive, t!("Odbieraj zdjęcia z przeglądarki")).on_hover_text(t!(
                 "AsOne nasłuchuje tylko na tym komputerze (127.0.0.1) i przyjmuje zdjęcia wyłącznie od połączonych dodatków."
@@ -569,6 +577,71 @@ fn addons_page(ui: &mut Ui, s: &mut Settings, view: Option<&AddonsView>, result:
     if ui.button(t!("Przywróć domyślne")).clicked() {
         s.reset_section(PrefsSection::Addons);
     }
+}
+
+/// Dodatki do pobrania: program, przycisk i – po pobraniu pliku – gdzie on jest i co z nim zrobić.
+fn store_rows(ui: &mut Ui, (current, download): &(usize, Download), result: &mut PrefsResult) {
+    let pal = theme::p();
+    ui.vertical(|ui| {
+        egui::Grid::new("prefs_addons_store").num_columns(2).spacing(vec2(14.0, 6.0)).show(ui, |ui| {
+            for (i, addon) in ADDONS.iter().enumerate() {
+                store_name(ui, addon);
+                match addon.source {
+                    Source::File { .. } => {
+                        let running = *download == Download::Running;
+                        let label = if running && *current == i { t!("Pobieranie…") } else { t!("Pobierz") };
+                        if ui.add_enabled(!running, store_button(label)).on_hover_text(t!("Pobiera plik dodatku z GitHuba.")).clicked() {
+                            result.download_addon = Some(i);
+                        }
+                    }
+                    Source::Page(url) => {
+                        if ui.add(store_button(t!("Otwórz stronę"))).on_hover_text(url).clicked() {
+                            crate::platform::open_url(url);
+                        }
+                    }
+                    Source::Soon => {
+                        ui.add_enabled(false, store_button(t!("Wkrótce")))
+                            .on_disabled_hover_text(t!("Dodatek czeka na publikację w katalogu tej przeglądarki."));
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        match download {
+            Download::Idle | Download::Running => {}
+            Download::Failed(e) => {
+                ui.colored_label(pal.warning, e);
+            }
+            Download::Done(path) => {
+                ui.horizontal_wrapped(|ui| {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    ui.colored_label(pal.ok(), t!("✔ Pobrano {name}", name = name)).on_hover_text(path.display().to_string());
+                    if let Some(dir) = path.parent()
+                        && ui.small_button(t!("Otwórz folder")).clicked()
+                    {
+                        crate::platform::open_in_file_manager(dir);
+                    }
+                });
+                ui.label(t!("W Thunderbirdzie otwórz Dodatki i motywy, kliknij ⚙ › „Zainstaluj dodatek z pliku…” i wskaż ten plik."));
+            }
+        }
+    });
+}
+
+fn store_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(label).min_size(vec2(110.0, 0.0))
+}
+
+/// Ikona i nazwa programu.
+fn store_name(ui: &mut Ui, addon: &Addon) {
+    let icon = match addon.icon {
+        Icon::Mail => egui::include_image!("../assets/icons/mail.svg"),
+        Icon::Browser => egui::include_image!("../assets/icons/globe.svg"),
+    };
+    ui.horizontal(|ui| {
+        ui.add(egui::Image::new(icon).fit_to_exact_size(vec2(16.0, 16.0)).tint(theme::p().icon));
+        ui.label(addon.programs);
+    });
 }
 
 /// Mostek na stałe: stan oraz „Zainstaluj” / „Odinstaluj” (działa od razu, bez „Zastosuj”).

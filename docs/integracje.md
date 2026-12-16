@@ -51,6 +51,10 @@ samym API co mostek (`http://127.0.0.1:47321`). Dodatek łączy się z AsOne prz
 w swoich Opcjach: okno AsOne pyta „Połączyć dodatek z AsOne?”, a po „Zezwól” dodatek dostaje własny
 token. Połączone dodatki są na liście w Preferencjach, każdy z przyciskiem „Usuń”.
 
+Dodatek do Thunderbirda AsOne pobiera sam: „Pobierz dodatek” w tej samej sekcji zapisuje plik `.xpi`
+w folderze pobranych. Adres pliku i jego suma SHA-256 są w `apps/asone/src/addon_store.rs` – przy nowej
+wersji dodatku trzeba zmienić oba. Plik z inną sumą nie zostanie zapisany.
+
 | Zgłoszenie | Odpowiedź |
 |---|---|
 | `POST /pair` z `{"browser": "…", "addon": "…", "version": "…"}`, bez tokenu | po „Zezwól”: `{"ok": true, "token": "…", "receiver": "asone", "version": "0.1.x"}` |

@@ -176,6 +176,11 @@ pub struct AsOneApp {
     update: Option<UpdateState>,
     #[cfg(not(target_arch = "wasm32"))]
     update_rx: Option<Receiver<UpdateMsg>>,
+    /// Pobieranie pliku dodatku z Preferencji: numer na liście `addon_store::ADDONS`, stan i wynik z wątku.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    addon_download: (usize, crate::addon_store::Download),
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    addon_rx: Option<Receiver<Result<PathBuf, String>>>,
     /// Android: dokąd trafi tekst z systemowego okna edycji.
     #[cfg(target_os = "android")]
     text_target: platform::TextTarget,
@@ -400,6 +405,10 @@ impl AsOneApp {
             update: None,
             #[cfg(not(target_arch = "wasm32"))]
             update_rx: None,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            addon_download: Default::default(),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            addon_rx: None,
             #[cfg(target_os = "android")]
             text_target: platform::TextTarget::Name,
             meta_channel: metadata::MetaChannel::default(),
@@ -589,6 +598,21 @@ impl AsOneApp {
         if !self.prefs.open || self.prefs.section != crate::settings::PrefsSection::Addons {
             return None;
         }
+        if let Some(rx) = &self.addon_rx {
+            use crate::addon_store::Download;
+            use crossbeam_channel::TryRecvError;
+            let done = match rx.try_recv() {
+                Ok(Ok(path)) => Some(Download::Done(path)),
+                Ok(Err(e)) => Some(Download::Failed(e)),
+                // Wątek skończył bez wyniku – przycisk „Pobierz” znowu działa.
+                Err(e @ TryRecvError::Disconnected) => Some(Download::Failed(t!("Pobieranie: {e}", e = e))),
+                Err(TryRecvError::Empty) => None,
+            };
+            if let Some(done) = done {
+                self.addon_rx = None;
+                self.addon_download.1 = done;
+            }
+        }
         Some(crate::prefs::AddonsView {
             enabled: self.settings.addons_receive,
             status: self.addons.status().clone(),
@@ -599,7 +623,26 @@ impl AsOneApp {
                 installed: crate::bridge::installed(),
                 running: crate::bridge::running(),
             },
+            download: self.addon_download.clone(),
         })
+    }
+
+    /// „Pobierz” przy dodatku w Preferencjach: plik do folderu pobranych, w tle.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    fn start_addon_download(&mut self, ctx: &egui::Context, index: usize) {
+        use crate::addon_store::{ADDONS, Download, Source, download};
+        let Some(Source::File { url, sha256 }) = ADDONS.get(index).map(|addon| &addon.source) else { return };
+        if self.addon_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        platform::spawn_detached("addon-download", move || {
+            let _ = tx.send(download(url, sha256, &crate::addons::downloads_dir()));
+            ctx.request_repaint();
+        });
+        self.addon_rx = Some(rx);
+        self.addon_download = (index, Download::Running);
     }
 
     #[cfg(any(target_arch = "wasm32", target_os = "android"))]
@@ -1478,6 +1521,9 @@ impl AsOneApp {
                     Ok(()) => ctx.request_repaint_after(std::time::Duration::from_secs(1)),
                     Err(e) => self.toast(t!("Mostek na stałe: {e}", e = e), true),
                 }
+            }
+            if let Some(index) = prefs.download_addon {
+                self.start_addon_download(&ctx, index);
             }
             if prefs.pick_addons_folder {
                 let typed = self.prefs.draft_addons_folder().trim();

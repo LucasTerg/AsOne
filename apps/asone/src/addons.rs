@@ -1507,7 +1507,7 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 /// Folder pobranych: na Linuksie z ustawień pulpitu (`user-dirs.dirs`, np. `~/Pobrane`), inaczej `~/Downloads`.
-fn downloads_dir() -> PathBuf {
+pub(crate) fn downloads_dir() -> PathBuf {
     let home = home_dir();
     #[cfg(all(unix, not(target_os = "macos")))]
     if let Some(home) = &home {
