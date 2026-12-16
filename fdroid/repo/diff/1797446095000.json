@@ -1,0 +1,16 @@
+{
+  "repo": {
+    "timestamp": 1797446097000
+  },
+  "packages": {
+    "io.github.lucasterg.asone": {
+      "metadata": {
+        "added": 1796632766000
+      },
+      "versions": {
+        "2f53a1e5c6a2824d306e952c1935c2b7a6f5aeba2a2d37b7b80fbef5c455f798": null,
+        "b3672e0d53d52ad7350b137a9a4c4d9fc507616c595743b929cc1b196f4b545a": null
+      }
+    }
+  }
+}
