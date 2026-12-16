@@ -90,10 +90,13 @@ EOF
 chmod 600 "$WORK/config.yml"
 umask 022
 # Ten sam APK już jest w repozytorium (ponowione przebiegi CI, np. po awarii innego joba) – pomijamy,
-# inaczej fdroid dokłada drugą kopię pod inną nazwą i kończy się błędem „duplicate”.
+# inaczej fdroid dokłada drugą kopię pod inną nazwą i kończy się błędem „duplicate”. Sumy liczone raz,
+# do zmiennej: `sha256sum … | grep -q` przy pipefail jest fałszem, gdy grep trafi przed ostatnim plikiem
+# (sha256sum dostaje SIGPIPE) – tak APK arm64 trafiał do repozytorium drugi raz.
+REPO_SUMS="$(cd "$WORK/repo" && sha256sum ./*.apk 2>/dev/null || true)"
 for apk in "$@"; do
   sum="$(sha256sum "$apk" | cut -d' ' -f1)"
-  if (cd "$WORK/repo" && sha256sum ./*.apk 2>/dev/null) | grep -q "^$sum "; then
+  if grep -q "^$sum " <<<"$REPO_SUMS"; then
     echo "pomijam $(basename "$apk") – ten sam plik jest już w repozytorium"
     continue
   fi
