@@ -72,8 +72,12 @@ mod fetch {
     /// Pobiera plik dodatku do folderu `dir` i zwraca jego ścieżkę.
     pub fn download(url: &str, sha256: &str, dir: &Path) -> Result<PathBuf, String> {
         let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("asone-addon.xpi");
-        // Ten sam plik pobrany wcześniej wystarczy – także zapisany pod kolejną nazwą.
-        let same = |path: &PathBuf| std::fs::read(path).is_ok_and(|bytes| crate::mirror::sha256_hex(&bytes) == sha256);
+        // Ten sam plik pobrany wcześniej wystarczy – także zapisany pod kolejną nazwą. Tylko zwykły plik (odczyt
+        // kolejki FIFO czekałby bez końca) i nie większy niż dodatek.
+        let same = |path: &PathBuf| {
+            path.metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES)
+                && std::fs::read(path).is_ok_and(|bytes| crate::mirror::sha256_hex(&bytes) == sha256)
+        };
         if let Some(path) = names(dir, name).find(same) {
             return Ok(path);
         }
@@ -176,6 +180,22 @@ mod tests {
         assert_eq!(path, dir.join("dodatek-1.0 (2).xpi"));
         assert_eq!(download(&url, &sum, &dir).unwrap(), path, "drugi raz bez kolejnej kopii");
         assert_eq!(std::fs::read(dir.join("dodatek-1.0.xpi")).unwrap(), b"cudzy");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Kolejka FIFO pod nazwą pliku: odczyt czekałby bez końca, więc program ją pomija i zapisuje obok.
+    #[cfg(unix)]
+    #[test]
+    fn kolejka_fifo_nie_wstrzymuje_pobierania() {
+        let dir = temp_dir("fifo");
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("dodatek-1.0.xpi");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (url, target) = (serve(b"plik dodatku", 1), dir.clone());
+        std::thread::spawn(move || tx.send(download(&url, &crate::mirror::sha256_hex(b"plik dodatku"), &target)));
+        let path = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("pobieranie czeka na kolejkę FIFO").unwrap();
+        assert_eq!(path, dir.join("dodatek-1.0 (2).xpi"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
