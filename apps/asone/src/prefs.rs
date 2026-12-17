@@ -39,6 +39,14 @@ pub struct PrefsResult {
     pub bridge: Option<BridgeAction>,
     /// „Pobierz” plik dodatku (numer na liście `addon_store::ADDONS`).
     pub download_addon: Option<usize>,
+    /// Zewnętrzne dodatki: „Załaduj…” (`false`) albo „Załaduj folder…” (`true`).
+    pub plugin_pick: Option<bool>,
+    /// „Wczytaj ponownie” – odczyt listy od nowa.
+    pub plugin_reload: bool,
+    /// „Wyrzuć” – paczka albo folder z listy.
+    pub plugin_remove: Option<std::path::PathBuf>,
+    /// Przełącznik trybu dewelopera (od razu, bez „Zastosuj”).
+    pub plugin_developer: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +90,37 @@ pub struct AddonsView {
     pub bridge: BridgeView,
     /// Pobieranie pliku dodatku: numer na liście `addon_store::ADDONS` i stan.
     pub download: (usize, Download),
+}
+
+/// Zewnętrzne dodatki (`crate::plugins`, tylko desktop, tylko przy otwartej sekcji).
+pub struct PluginsView {
+    pub developer: bool,
+    pub rows: Vec<PluginRow>,
+    pub error: Option<String>,
+}
+
+/// Dodatek na liście „Zewnętrzne dodatki”.
+pub struct PluginRow {
+    /// Paczka w katalogu danych albo folder autora; też klucz przycisków.
+    pub path: std::path::PathBuf,
+    pub folder: bool,
+    /// Nazwa i wersja; `None` – dodatku nie udało się odczytać.
+    pub title: Option<String>,
+    pub id: String,
+    pub signer: String,
+    pub status: PluginStatus,
+    /// Dodatek przeglądarki z pliku dodatku: `Some(połączony)`.
+    pub browser: Option<bool>,
+    pub network: Vec<String>,
+    pub code: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginStatus {
+    Active,
+    /// Wczytany, ale bez zaufanego podpisu – działa tylko w trybie dewelopera.
+    NeedsDeveloper,
+    Error(String),
 }
 
 /// Lista w Preferencjach: połączone dodatki i błąd odczytu katalogu połączeń. Token wklejony ręcznie jest
@@ -209,6 +248,7 @@ impl PrefsDialog {
         download: Option<&DownloadView>,
         hover_paste_paused: bool,
         addons: Option<&AddonsView>,
+        plugins: Option<&PluginsView>,
     ) -> PrefsResult {
         let mut result = PrefsResult::default();
         if !self.open {
@@ -261,8 +301,9 @@ impl PrefsDialog {
                         (PrefsSection::Upscale, t!("Powiększanie (waifu2x)")),
                         (PrefsSection::Replicate, t!("Replicate (AI online)")),
                         (PrefsSection::Addons, t!("Dodatki przeglądarki")),
+                        (PrefsSection::Plugins, t!("Zewnętrzne dodatki")),
                     ] {
-                        if section == PrefsSection::Addons && !crate::platform::CAN_RECEIVE_ADDONS {
+                        if matches!(section, PrefsSection::Addons | PrefsSection::Plugins) && !crate::platform::CAN_RECEIVE_ADDONS {
                             continue;
                         }
                         if ui.add_sized(vec2(164.0, 26.0), egui::Button::selectable(self.section == section, label)).clicked() {
@@ -289,6 +330,7 @@ impl PrefsDialog {
                                 PrefsSection::Upscale => upscale_page(ui, &mut self.draft),
                                 PrefsSection::Replicate => replicate_page(ui, &mut self.draft, &mut result),
                                 PrefsSection::Addons => addons_page(ui, &mut self.draft, addons, &mut result),
+                                PrefsSection::Plugins => plugins_page(ui, plugins, &mut result),
                             }
                         });
                     });
@@ -579,6 +621,101 @@ fn addons_page(ui: &mut Ui, s: &mut Settings, view: Option<&AddonsView>, result:
     if ui.button(t!("Przywróć domyślne")).clicked() {
         s.reset_section(PrefsSection::Addons);
     }
+}
+
+/// Preferencje › Zewnętrzne dodatki (zgłoszenie #20, etap 1): „Załaduj…”, lista i tryb dewelopera.
+fn plugins_page(ui: &mut Ui, view: Option<&PluginsView>, result: &mut PrefsResult) {
+    let pal = theme::p();
+    ui.heading(t!("Zewnętrzne dodatki"));
+    ui.add_space(4.0);
+    ui.label(t!("Dodatki dokładają funkcje, których nie ma w samym AsOne. Dodatek to plik .asone – AsOne sprawdza jego podpis bez \
+         internetu i ładuje tylko dodatki podpisane zaufanym kluczem."));
+    let Some(view) = view else { return };
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui.button(t!("Załaduj…")).on_hover_text(t!("Wybierz plik dodatku .asone.")).clicked() {
+            result.plugin_pick = Some(false);
+        }
+        if view.developer
+            && ui.button(t!("Załaduj folder…")).on_hover_text(t!("Folder dodatku z plikiem asone-addon.json, bez podpisu.")).clicked()
+        {
+            result.plugin_pick = Some(true);
+        }
+        if ui.button(t!("Wczytaj ponownie")).on_hover_text(t!("Czyta pliki dodatków od nowa, np. po zmianie.")).clicked() {
+            result.plugin_reload = true;
+        }
+    });
+    ui.add_space(6.0);
+    if let Some(e) = &view.error {
+        ui.colored_label(pal.warning, t!("Nie udało się odczytać listy: {e}", e = e));
+    }
+    if view.rows.is_empty() {
+        ui.colored_label(pal.text_dim, t!("Brak załadowanych dodatków."));
+    }
+    for row in &view.rows {
+        // Identyfikatory przycisków ze ścieżki, nie z miejsca na liście (jak przy połączonych dodatkach).
+        ui.push_id(&row.path, |ui| {
+            ui.group(|ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.strong(row.title.as_deref().unwrap_or(t!("Nie udało się odczytać dodatku")));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button(t!("Wyrzuć"))
+                            .on_hover_text(if row.folder {
+                                t!("Usuwa dodatek z listy – folderu nie rusza.")
+                            } else {
+                                t!("Usuwa dodatek z AsOne.")
+                            })
+                            .clicked()
+                        {
+                            result.plugin_remove = Some(row.path.clone());
+                        }
+                    });
+                });
+                match &row.status {
+                    PluginStatus::Active => ui.colored_label(pal.ok(), t!("✔ Załadowany")),
+                    PluginStatus::NeedsDeveloper => ui.colored_label(pal.warning, t!("Nie działa bez trybu dewelopera")),
+                    PluginStatus::Error(e) => ui.colored_label(pal.warning, crate::i18n::tr_core(e)),
+                };
+                let small = |ui: &mut Ui, text: String| {
+                    ui.colored_label(pal.text_dim, RichText::new(text).small());
+                };
+                if row.title.is_some() {
+                    small(ui, format!("{} · {}", row.id, row.signer));
+                }
+                if row.folder || row.title.is_none() {
+                    small(ui, row.path.display().to_string());
+                }
+                match row.browser {
+                    Some(true) => small(ui, t!("Dodatek przeglądarki: połączony").to_string()),
+                    Some(false) => {
+                        small(ui, t!("Dodatek przeglądarki: niepołączony – kliknij „Połącz z AsOne” w jego Opcjach").to_string())
+                    }
+                    None => {}
+                }
+                if !row.network.is_empty() {
+                    small(ui, t!("Sieć (w kolejnych wersjach): {list}", list = row.network.join(", ")));
+                }
+                if row.code {
+                    small(ui, t!("Kod dodatku uruchomi kolejna wersja AsOne.").to_string());
+                }
+            });
+        });
+        ui.add_space(4.0);
+    }
+    ui.add_space(8.0);
+    ui.separator();
+    let mut developer = view.developer;
+    if ui.checkbox(&mut developer, t!("Tryb dewelopera")).changed() {
+        result.plugin_developer = Some(developer);
+    }
+    ui.colored_label(
+        if view.developer { pal.warning } else { pal.text_dim },
+        RichText::new(t!("Pozwala ładować dodatki bez zaufanego podpisu: foldery i paczki bez podpisu albo z nieznanym kluczem. \
+             Włącz go tylko do pisania i testowania własnych dodatków."))
+        .small(),
+    );
 }
 
 /// Dodatki do pobrania: program, przycisk i – po pobraniu pliku – gdzie on jest i co z nim zrobić.

@@ -336,6 +336,7 @@ version = "0.1.39"
 dependencies = [
  "avif-decode",
  "avif-parse",
+ "base64 0.22.1",
  "deunicode",
  "fast_image_resize",
  "image",
@@ -343,6 +344,9 @@ dependencies = [
  "kamadak-exif",
  "miniz_oxide 0.8.9",
  "mozjpeg",
+ "ring",
+ "serde_json",
+ "sha2",
  "zip",
 ]
 
