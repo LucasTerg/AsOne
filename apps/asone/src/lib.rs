@@ -33,6 +33,8 @@ pub mod mirror;
 #[cfg(any(test, all(feature = "ai", target_os = "linux")))]
 pub mod onnx_graph;
 pub mod platform;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod plugins;
 pub mod prefs;
 pub mod renderer;
 #[cfg(not(target_arch = "wasm32"))]

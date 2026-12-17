@@ -990,6 +990,8 @@ impl Settings {
                 self.addons_receive = d.addons_receive;
                 self.addons_folder = d.addons_folder;
             }
+            // Zewnętrzne dodatki są w katalogu danych, nie w ustawieniach okna.
+            PrefsSection::Plugins => {}
         }
     }
 }
@@ -1005,6 +1007,7 @@ pub enum PrefsSection {
     Upscale,
     Replicate,
     Addons,
+    Plugins,
 }
 
 /// Katalog modeli AI w danych aplikacji (np. `~/.local/share/asone/models`).

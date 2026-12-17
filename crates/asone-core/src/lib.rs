@@ -12,7 +12,8 @@
 //! * [`format`] – formaty wynikowe: JPEG oraz bezstratne z przezroczystością (PNG, WebP…),
 //! * [`autocrop`] – kadr do obiektu na jasnym tle,
 //! * [`archive`] – ZIP i PDF,
-//! * [`batch`] – eksport wsadowy z ochroną oryginałów.
+//! * [`batch`] – eksport wsadowy z ochroną oryginałów,
+//! * [`plugin`] – zewnętrzne dodatki: opis `asone-addon.json`, paczka `.asone` i jej podpis (poza wasm).
 
 pub mod archive;
 pub mod autocrop;
@@ -25,4 +26,6 @@ pub mod imageio;
 pub mod jpeg;
 pub mod metadata;
 pub mod naming;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod plugin;
 pub mod rename;

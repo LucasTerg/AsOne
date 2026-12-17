@@ -244,6 +244,8 @@ pub enum PickerEvent {
     OutputFolder(PathBuf),
     /// Folder na zdjęcia z dodatku przeglądarki wybrany w Preferencjach.
     AddonsFolder(PathBuf),
+    /// Paczka `.asone` albo folder zewnętrznego dodatku do załadowania (Preferencje › Zewnętrzne dodatki).
+    Plugin(PathBuf),
     /// Tekst ze schowka (`auto = true` dla automatycznego odczytu po najechaniu na pole).
     Pasted {
         text: String,
@@ -557,6 +559,31 @@ impl Pickers {
         }
         #[cfg(any(target_os = "android", target_arch = "wasm32"))]
         let _ = start;
+    }
+
+    /// „Załaduj…” w Preferencjach › Zewnętrzne dodatki: paczka `.asone` albo – w trybie dewelopera – folder
+    /// dodatku (desktop).
+    pub fn pick_plugin(&self, folder: bool) {
+        #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+        {
+            let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+            run_dialog(move || {
+                let picked = if folder {
+                    rfd::FileDialog::new().set_title(t!("Folder dodatku z plikiem asone-addon.json")).pick_folder()
+                } else {
+                    rfd::FileDialog::new()
+                        .set_title(t!("Zewnętrzny dodatek AsOne"))
+                        .add_filter(t!("Dodatek AsOne (.asone)"), &[asone_core::plugin::EXTENSION])
+                        .pick_file()
+                };
+                if let Some(path) = picked {
+                    let _ = tx.send(PickerEvent::Plugin(path));
+                    ctx.request_repaint();
+                }
+            });
+        }
+        #[cfg(any(target_os = "android", target_arch = "wasm32"))]
+        let _ = folder;
     }
 }
 
