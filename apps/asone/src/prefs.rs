@@ -55,6 +55,8 @@ pub struct BridgeView {
     pub support: Result<(), String>,
     pub installed: bool,
     pub running: bool,
+    /// „Zainstaluj” / „Uruchom” / „Odinstaluj” w toku.
+    pub busy: bool,
 }
 
 /// Stan odbiornika dodatku przeglądarki (`crate::addons`) pokazywany w Preferencjach.
@@ -661,6 +663,13 @@ fn bridge_row(ui: &mut Ui, bridge: &BridgeView, result: &mut PrefsResult) {
                     (false, true) => ui.colored_label(pal.text_dim, t!("Odinstalowany – kończy pracę…")),
                     (false, false) => ui.colored_label(pal.text_dim, t!("Nie zainstalowany")),
                 };
+                if bridge.busy {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(t!("Czekam na system…"));
+                    });
+                    return;
+                }
                 ui.horizontal(|ui| {
                     if bridge.installed {
                         if !bridge.running && ui.button(t!("Uruchom")).clicked() {

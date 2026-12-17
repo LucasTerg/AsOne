@@ -181,6 +181,10 @@ pub struct AsOneApp {
     addon_download: (usize, crate::addon_store::Download),
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     addon_rx: Option<Receiver<Result<PathBuf, String>>>,
+    /// „Zainstaluj” / „Uruchom” / „Odinstaluj” mostka na stałe w toku – wynik z wątku (portal Flatpaka może czekać
+    /// na decyzję użytkownika).
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    bridge_rx: Option<Receiver<Result<(), String>>>,
     /// Android: dokąd trafi tekst z systemowego okna edycji.
     #[cfg(target_os = "android")]
     text_target: platform::TextTarget,
@@ -409,6 +413,8 @@ impl AsOneApp {
             addon_download: Default::default(),
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             addon_rx: None,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            bridge_rx: None,
             #[cfg(target_os = "android")]
             text_target: platform::TextTarget::Name,
             meta_channel: metadata::MetaChannel::default(),
@@ -622,6 +628,7 @@ impl AsOneApp {
                 support: crate::bridge::support(),
                 installed: crate::bridge::installed(),
                 running: crate::bridge::running(),
+                busy: self.bridge_rx.is_some(),
             },
             download: self.addon_download.clone(),
         })
@@ -1511,16 +1518,36 @@ impl AsOneApp {
             {
                 self.toast(t!("Nie udało się usunąć dodatku: {e}", e = e), true);
             }
-            if let Some(action) = prefs.bridge {
-                let result = match action {
-                    crate::prefs::BridgeAction::Install => crate::bridge::install(),
-                    crate::prefs::BridgeAction::Start => crate::bridge::start(),
-                    crate::prefs::BridgeAction::Uninstall => crate::bridge::uninstall(),
+            if let Some(rx) = &self.bridge_rx {
+                let done = match rx.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => Some(Ok(())),
+                    Err(crossbeam_channel::TryRecvError::Empty) => None,
                 };
-                match result {
-                    Ok(()) => ctx.request_repaint_after(std::time::Duration::from_secs(1)),
-                    Err(e) => self.toast(t!("Mostek na stałe: {e}", e = e), true),
+                if let Some(result) = done {
+                    self.bridge_rx = None;
+                    match result {
+                        Ok(()) => ctx.request_repaint_after(std::time::Duration::from_secs(1)),
+                        Err(e) => self.toast(t!("Mostek na stałe: {e}", e = e), true),
+                    }
                 }
+            }
+            if let Some(action) = prefs.bridge
+                && self.bridge_rx.is_none()
+            {
+                // W tle: we Flatpaku wpis autostartu tworzy portal systemu, który może pytać użytkownika o zgodę.
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                let repaint = ctx.clone();
+                platform::spawn_detached("bridge-action", move || {
+                    let result = match action {
+                        crate::prefs::BridgeAction::Install => crate::bridge::install(),
+                        crate::prefs::BridgeAction::Start => crate::bridge::start(),
+                        crate::prefs::BridgeAction::Uninstall => crate::bridge::uninstall(),
+                    };
+                    let _ = tx.send(result);
+                    repaint.request_repaint();
+                });
+                self.bridge_rx = Some(rx);
             }
             if let Some(index) = prefs.download_addon {
                 self.start_addon_download(&ctx, index);

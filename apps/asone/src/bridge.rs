@@ -19,6 +19,11 @@
 //!   Wpis wyłączony w ustawieniach pulpitu ([`entry_enabled`]) to mostek odinstalowany. Aktualizacja AppImage
 //!   przestawia wiersz `Exec=` na nowy plik i usuwa stary ([`replace_program`]) pod blokadą [`ENTRY_LOCK`],
 //!   wspólną z „Zainstaluj” i „Odinstaluj”. Mostek po podmianie swojego pliku ([`stamp`]) uruchamia nową wersję.
+//! - Flatpak: z piaskownicy nie da się zapisać `~/.config/autostart`, więc wpis tworzy i usuwa system przez portal
+//!   „Background” ([`portal`]; w GNOME pyta wtedy o zgodę). Katalog autostartu gospodarza AsOne czyta tylko do
+//!   odczytu (`--filesystem=xdg-config/autostart:ro`), a gdy go nie widać (nie istniał przy starcie piaskownicy),
+//!   o stanie mówi znacznik [`PORTAL_MARK`]. Po `flatpak update` mostek działa na starej wersji do ponownego
+//!   zalogowania – piaskownica zostaje przy plikach, z którymi wystartowała.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -64,6 +69,8 @@ const WINDOW_POLL: Duration = Duration::from_secs(1);
 const BRIDGE_ID: u64 = 1 << 63;
 /// Plik ustawień okna (zapis eframe) i klucz ustawień AsOne w nim.
 const APP_RON: &str = "app.ron";
+/// Flatpak: znacznik mostka zainstalowanego przez portal – gdy katalogu autostartu gospodarza nie widać w piaskownicy.
+const PORTAL_MARK: &str = "autostart-portal";
 
 fn data_dir() -> Option<PathBuf> {
     eframe::storage_dir("asone")
@@ -470,10 +477,7 @@ pub fn run() -> Result<(), String> {
     // albo mostek zainstalowany ponownie, zanim ten skończył pracę – nowa kopia nie dostała wtedy blokady.
     // Zwykłe „Odinstaluj”: wpisu nie ma, mostek po prostu się kończy.
     if (replaced() || installed())
-        && let Some(program) = autostart_entry()
-            .and_then(|entry| std::fs::read_to_string(entry).ok())
-            .and_then(|text| entry_exec(&text))
-            .filter(|program| program.is_file())
+        && let Some(program) = successor()
     {
         let mut command = std::process::Command::new(program);
         // Bez `APPIMAGE` starej wersji: następca bez niej uznałby się za usunięty i uruchamiał kolejnego
@@ -482,6 +486,18 @@ pub fn run() -> Result<(), String> {
         spawn(command)?;
     }
     Ok(())
+}
+
+/// Program następcy mostka: z wpisu autostartu, a we Flatpaku ten sam program w piaskownicy (wpis z portalu
+/// uruchamia go przez `flatpak run`).
+fn successor() -> Option<PathBuf> {
+    if flatpak_id().is_some() {
+        return program().ok();
+    }
+    autostart_entry()
+        .and_then(|entry| std::fs::read_to_string(entry).ok())
+        .and_then(|text| entry_exec(&text))
+        .filter(|program| program.is_file())
 }
 
 /// Odcisk pliku programu: rozmiar i czas zmiany (`None` – pliku nie ma). Inny niż na starcie – program podmieniono.
@@ -567,24 +583,58 @@ pub fn support() -> Result<(), String> {
     if !cfg!(all(unix, not(any(target_os = "macos", target_os = "android")))) {
         return Err(t!("W tym systemie mostek na stałe jeszcze nie działa.").to_string());
     }
-    if std::env::var_os("FLATPAK_ID").is_some() {
-        return Err(t!("W wersji Flatpak mostek na stałe jeszcze nie działa.").to_string());
-    }
     Ok(())
 }
 
-/// Wpis autostartu mostka (Linux, FreeBSD).
+/// Identyfikator aplikacji, gdy AsOne działa w piaskownicy Flatpaka (`FLATPAK_ID`).
+fn flatpak_id() -> Option<String> {
+    let id = std::env::var("FLATPAK_ID").ok()?;
+    let valid = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    valid.then_some(id)
+}
+
+/// Katalog ustawień użytkownika: `XDG_CONFIG_HOME`, gdy to ścieżka bezwzględna, inaczej `~/.config`.
+fn config_dir(xdg: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    xdg.map(PathBuf::from).filter(|dir| dir.is_absolute()).or_else(|| home.map(|home| PathBuf::from(home).join(".config")))
+}
+
+/// Wpis autostartu mostka (Linux, FreeBSD). Flatpak: wpis `<id aplikacji>.desktop`, który tworzy portal
+/// w katalogu gospodarza (`HOST_XDG_CONFIG_HOME`).
 pub fn autostart_entry() -> Option<PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(config.join("autostart").join("io.github.lucasterg.AsOne.mostek.desktop"))
+    let var = std::env::var_os;
+    if let Some(id) = flatpak_id() {
+        return config_dir(var("HOST_XDG_CONFIG_HOME"), var("HOME")).map(|dir| dir.join("autostart").join(format!("{id}.desktop")));
+    }
+    config_dir(var("XDG_CONFIG_HOME"), var("HOME")).map(|dir| dir.join("autostart").join("io.github.lucasterg.AsOne.mostek.desktop"))
 }
 
 /// Mostek zainstalowany: jest wpis autostartu i pulpit go nie wyłączył.
 pub fn installed() -> bool {
-    support().is_ok() && autostart_entry().and_then(|path| std::fs::read_to_string(path).ok()).is_some_and(|text| entry_enabled(&text))
+    if support().is_err() {
+        return false;
+    }
+    let Some(entry) = autostart_entry() else { return false };
+    if flatpak_id().is_some() {
+        return bridge_dir().is_some_and(|dir| portal_installed(&entry, &dir.join(PORTAL_MARK)));
+    }
+    std::fs::read_to_string(entry).is_ok_and(|text| entry_enabled(&text))
+}
+
+/// Flatpak: wpis z portalu jest, pulpit go nie wyłączył i uruchamia mostek. Katalog autostartu gospodarza widać
+/// w piaskownicy tylko wtedy, gdy istniał przy jej starcie – inaczej o stanie mówi znacznik `mark`.
+fn portal_installed(entry: &Path, mark: &Path) -> bool {
+    if !entry.parent().is_some_and(Path::is_dir) {
+        return mark.is_file();
+    }
+    std::fs::read_to_string(entry).is_ok_and(|text| entry_enabled(&text) && entry_runs_bridge(&text))
+}
+
+/// Wpis z portalu uruchamia mostek: `Exec=flatpak run --command=asone <id> --mostek` (słowa bywają w cudzysłowie).
+fn entry_runs_bridge(desktop: &str) -> bool {
+    desktop
+        .lines()
+        .filter_map(entry_key_value)
+        .any(|(key, value)| key == "Exec" && value.split_whitespace().any(|word| word.trim_matches(['\'', '"']) == ARG))
 }
 
 /// Wpis nie jest wyłączony w ustawieniach pulpitu (`Hidden=true`, `X-GNOME-Autostart-enabled=false`).
@@ -652,7 +702,12 @@ fn paths() -> Result<(PathBuf, PathBuf), String> {
 pub fn install() -> Result<(), String> {
     support()?;
     let (entry, dir) = paths()?;
-    {
+    if flatpak_id().is_some() {
+        let _lock = lock_entry(&dir)?;
+        portal::autostart(true)?;
+        let mark = dir.join(PORTAL_MARK);
+        std::fs::write(&mark, b"").map_err(|e| format!("{}: {e}", mark.display()))?;
+    } else {
         // Program ustalany pod blokadą: aktualizacja usuwa stary plik pod tą samą blokadą, więc wpis nie wskaże
         // usuniętego pliku.
         let _lock = lock_entry(&dir)?;
@@ -675,7 +730,86 @@ pub fn start() -> Result<(), String> {
 /// „Odinstaluj”: bez wpisu autostartu mostek kończy się sam w ciągu [`CHECK_EVERY`].
 pub fn uninstall() -> Result<(), String> {
     let (entry, dir) = paths()?;
+    if flatpak_id().is_some() {
+        let _lock = lock_entry(&dir)?;
+        portal::autostart(false)?;
+        let mark = dir.join(PORTAL_MARK);
+        return match std::fs::remove_file(&mark) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", mark.display())),
+            _ => Ok(()),
+        };
+    }
     remove_entry(&entry, &dir)
+}
+
+/// Portal „Background” (Flatpak): wpis autostartu mostka tworzy i usuwa system. Odpowiedź przychodzi sygnałem
+/// `Response` obiektu prośby – w GNOME dopiero po decyzji użytkownika, dlatego Preferencje wołają to w tle.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+mod portal {
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+
+    const DEST: &str = "org.freedesktop.portal.Desktop";
+    const PATH: &str = "/org/freedesktop/portal/desktop";
+    const REQUEST: &str = "org.freedesktop.portal.Request";
+    /// Czas na odpowiedź – także na decyzję użytkownika w oknie zgody.
+    const WAIT: Duration = Duration::from_secs(180);
+
+    fn failed(e: impl std::fmt::Display) -> String {
+        t!("Portal systemu: {e}", e = e)
+    }
+
+    /// Włącza (`true`) albo wyłącza uruchamianie mostka (`asone --mostek`) przy logowaniu.
+    pub fn autostart(enable: bool) -> Result<(), String> {
+        let conn = zbus::blocking::Connection::session().map_err(failed)?;
+        let sender = conn.unique_name().map(|name| name.trim_start_matches(':').replace('.', "_")).ok_or_else(|| failed("?"))?;
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+        let token = format!("asone_mostek_{}_{nanos}", std::process::id());
+        let handle = ObjectPath::try_from(format!("{PATH}/request/{sender}/{token}")).map_err(failed)?;
+        // Nasłuch przed wywołaniem – szybka odpowiedź nie przepadnie.
+        let request = zbus::blocking::Proxy::new(&conn, DEST, handle.clone(), REQUEST).map_err(failed)?;
+        let mut responses = request.receive_signal("Response").map_err(failed)?;
+        let mut options: HashMap<&str, Value<'_>> = HashMap::new();
+        options.insert("handle_token", Value::from(token.as_str()));
+        options.insert("reason", Value::from(t!("Odbiera zdjęcia z dodatku przeglądarki, także gdy okno AsOne jest zamknięte")));
+        options.insert("autostart", Value::from(enable));
+        options.insert("commandline", Value::from(vec!["asone", super::ARG]));
+        options.insert("dbus-activatable", Value::from(false));
+        let reply = conn
+            .call_method(Some(DEST), PATH, Some("org.freedesktop.portal.Background"), "RequestBackground", &("", options))
+            .map_err(failed)?;
+        let returned: OwnedObjectPath = reply.body().deserialize().map_err(failed)?;
+        if returned.as_str() != handle.as_str() {
+            // Starszy portal z inną ścieżką prośby niż przewidziana.
+            let request = zbus::blocking::Proxy::new(&conn, DEST, returned.into_inner(), REQUEST).map_err(failed)?;
+            responses = request.receive_signal("Response").map_err(failed)?;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::platform::spawn_detached("portal", move || {
+            let _ = tx.send(responses.next());
+        });
+        let message = rx.recv_timeout(WAIT).ok().flatten().ok_or_else(|| t!("Portal systemu nie odpowiedział.").to_string())?;
+        let (code, results): (u32, HashMap<String, OwnedValue>) = message.body().deserialize().map_err(failed)?;
+        match code {
+            0 => {}
+            1 => return Err(t!("Anulowano w oknie systemu.").to_string()),
+            _ => return Err(t!("System odmówił.").to_string()),
+        }
+        let autostart = results.get("autostart").is_some_and(|value| matches!(&**value, Value::Bool(true)));
+        if enable && !autostart {
+            return Err(t!("System nie pozwolił uruchamiać mostka przy logowaniu.").to_string());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(all(unix, not(any(target_os = "macos", target_os = "android")))))]
+mod portal {
+    pub fn autostart(_enable: bool) -> Result<(), String> {
+        Err(t!("W tym systemie mostek na stałe jeszcze nie działa.").to_string())
+    }
 }
 
 fn remove_entry(entry: &Path, dir: &Path) -> Result<(), String> {
@@ -830,6 +964,51 @@ mod tests {
         assert!(!entry_enabled(&format!("{text}Hidden = true\n")));
         assert!(!entry_enabled(&text.replace("X-GNOME-Autostart-enabled=true", "X-GNOME-Autostart-enabled = false")));
         assert!(entry_enabled(&format!("{text}Hidden=false\n# Hidden=true\n")));
+    }
+
+    #[test]
+    fn katalog_ustawien() {
+        let home = Some("/home/ja".into());
+        assert_eq!(config_dir(Some("/x/cfg".into()), home.clone()), Some(PathBuf::from("/x/cfg")));
+        assert_eq!(config_dir(Some("wzgledny".into()), home.clone()), Some(PathBuf::from("/home/ja/.config")), "tylko ścieżka bezwzględna");
+        assert_eq!(config_dir(None, home), Some(PathBuf::from("/home/ja/.config")));
+        assert_eq!(config_dir(None, None), None);
+    }
+
+    /// Wpis, który tworzy portal „Background” dla Flatpaka.
+    const PORTAL_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=io.github.lucasterg.AsOne\n\
+        Exec=flatpak run --command=asone io.github.lucasterg.AsOne --mostek\nX-Flatpak=io.github.lucasterg.AsOne\n";
+
+    #[test]
+    fn wpis_z_portalu_uruchamia_mostek() {
+        assert!(entry_runs_bridge(PORTAL_ENTRY));
+        assert!(entry_runs_bridge(&PORTAL_ENTRY.replace(" --mostek", " '--mostek'")), "w cudzysłowie");
+        assert!(!entry_runs_bridge(&PORTAL_ENTRY.replace(" --mostek", "")), "samo okno");
+        assert!(!entry_runs_bridge(&PORTAL_ENTRY.replace(" --mostek", " --mostek-inny")));
+        assert!(!entry_runs_bridge(&PORTAL_ENTRY.replace("Exec=", "# Exec=")), "komentarz");
+    }
+
+    #[test]
+    fn stan_mostka_we_flatpaku() {
+        let dir = temp_dir("flatpak");
+        let (autostart, mark) = (dir.join("autostart"), dir.join("znacznik"));
+        let entry = autostart.join("io.github.lucasterg.AsOne.desktop");
+        // Katalogu autostartu nie widać w piaskownicy – decyduje znacznik.
+        assert!(!portal_installed(&entry, &mark));
+        std::fs::write(&mark, b"").unwrap();
+        assert!(portal_installed(&entry, &mark));
+        // Katalog widać – decyduje wpis, nie znacznik.
+        std::fs::create_dir_all(&autostart).unwrap();
+        assert!(!portal_installed(&entry, &mark), "bez wpisu");
+        std::fs::write(&entry, PORTAL_ENTRY).unwrap();
+        assert!(portal_installed(&entry, &mark));
+        std::fs::remove_file(&mark).unwrap();
+        assert!(portal_installed(&entry, &mark), "znacznik niepotrzebny");
+        std::fs::write(&entry, format!("{PORTAL_ENTRY}Hidden=true\n")).unwrap();
+        assert!(!portal_installed(&entry, &mark), "wyłączony w ustawieniach pulpitu");
+        std::fs::write(&entry, PORTAL_ENTRY.replace(" --mostek", "")).unwrap();
+        assert!(!portal_installed(&entry, &mark), "wpis bez mostka");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

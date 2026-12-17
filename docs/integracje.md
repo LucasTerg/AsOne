@@ -126,7 +126,14 @@ Opcja „Odbieraj zdjęcia z przeglądarki” dotyczy tylko okna – mostek dzia
   wpisu nie da się przestawić albo rozpoznać, stary plik AppImage zostaje i mostek działa dalej.
 - Działający mostek zauważa podmianę swojego pliku (także aktualizację pod tą samą nazwą: inny rozmiar
   albo czas zmiany), kończy pracę i uruchamia nową wersję z wpisu autostartu.
-- Windows, macOS i wersja Flatpak jeszcze tego nie mają.
+- Flatpak: z piaskownicy nie da się zapisać katalogu autostartu, więc „Zainstaluj” i „Odinstaluj” proszą system
+  przez portal „Background” (`org.freedesktop.portal.Background`) o wpis `io.github.lucasterg.AsOne.desktop`
+  z `flatpak run --command=asone io.github.lucasterg.AsOne --mostek` albo o jego usunięcie – w GNOME system pyta
+  wtedy o zgodę, a Preferencje czekają na odpowiedź w tle. Stan AsOne czyta z tego wpisu (katalog autostartu
+  tylko do odczytu: `--filesystem=xdg-config/autostart:ro`). Gdy katalogu nie było przy starcie piaskownicy,
+  nie widać go w niej – wtedy o stanie mówi znacznik `autostart-portal` w katalogu `mostek`. Po
+  `flatpak update` mostek działa na starej wersji do ponownego zalogowania.
+- Windows i macOS jeszcze tego nie mają.
 - Zdjęcia: mostek zapisuje je i uruchamia `asone --name <nazwa> -- <pliki>` – z „Jednym oknem programu”
   trafiają do otwartego okna, inaczej otwiera się nowe. Gdy procesu nie da się uruchomić albo kończy się
   błędem w ciągu 10 s (okno się nie otworzyło), mostek próbuje ponownie co 2 s, najwyżej 5 razy. Przy
