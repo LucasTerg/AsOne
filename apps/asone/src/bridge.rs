@@ -750,14 +750,15 @@ impl PortalAnswer {
     }
 }
 
-/// Flatpak: znacznik zgodny z wpisem autostartu po prośbie do portalu (`request`). Przy „Zainstaluj” znacznik jest już
-/// w trakcie prośby (błąd zapisu, np. pełny dysk, przerywa przed nią), przy „Odinstaluj” zostaje do odpowiedzi – przy
-/// niewidocznym katalogu autostartu to on trzyma mostek przy życiu. Potem odpowiada wpisowi z odpowiedzi portalu, a bez
-/// odpowiedzi – stanowi sprzed prośby.
+/// Flatpak: znacznik zgodny z wpisem autostartu po prośbie do portalu (`request`). Nowy powstaje dopiero po zgodzie –
+/// niedokończona prośba (np. okno zamknięte w trakcie) nie udaje instalacji; przed prośbą tylko próba zapisu, więc
+/// pełny dysk przerywa, zanim system cokolwiek zmieni. Istniejący zostaje do odpowiedzi – przy niewidocznym katalogu
+/// autostartu to on trzyma mostek przy życiu. Potem odpowiada wpisowi z odpowiedzi portalu, a bez odpowiedzi – stanowi
+/// sprzed prośby.
 fn sync_mark(mark: &Path, enable: bool, request: impl FnOnce() -> PortalAnswer) -> Result<(), String> {
     let had_mark = mark.is_file();
-    if enable {
-        std::fs::write(mark, b"").map_err(|e| format!("{}: {e}", mark.display()))?;
+    if enable && !had_mark {
+        std::fs::write(mark, b"").and_then(|()| std::fs::remove_file(mark)).map_err(|e| format!("{}: {e}", mark.display()))?;
     }
     let answer = request();
     let marked = if answer.entry.unwrap_or(had_mark) {
@@ -1013,6 +1014,8 @@ mod tests {
         assert!(entry_enabled(&format!("{text}Hidden=false\n# Hidden=true\n")));
     }
 
+    // Ścieżki uniksowe (`/x/cfg` nie jest bezwzględna w Windows); katalog ustawień liczy się tylko we Flatpaku.
+    #[cfg(unix)]
     #[test]
     fn katalog_ustawien() {
         let home = Some("/home/ja".into());
@@ -1063,17 +1066,22 @@ mod tests {
         let dir = temp_dir("znacznik");
         let mark = dir.join("znacznik");
         let answer = |entry, result: Result<(), &str>| PortalAnswer { entry, result: result.map_err(str::to_string) };
-        // Zainstaluj: znacznik jest już w trakcie prośby; po odmowie (portal wyłącza wtedy wpis) i bez odpowiedzi znika.
+        // Zainstaluj: znacznik dopiero po zgodzie – nie ma go w trakcie prośby, po odmowie (portal wyłącza wtedy wpis) ani
+        // bez odpowiedzi.
         assert_eq!(sync_mark(&mark, true, || answer(Some(false), Err("odmowa"))), Err("odmowa".into()));
         assert!(!mark.exists());
         assert!(sync_mark(&mark, true, || answer(None, Err("cisza"))).is_err());
         assert!(!mark.exists());
         sync_mark(&mark, true, || {
-            assert!(mark.is_file(), "znacznik przed prośbą");
+            assert!(!mark.exists(), "bez znacznika w trakcie prośby");
             answer(Some(true), Ok(()))
         })
         .unwrap();
         assert!(mark.is_file());
+        // Próba zapisu przed prośbą: bez możliwości zapisu (tu: katalog zamiast pliku) portal nie dostaje prośby.
+        let blocked = dir.join("zablokowany");
+        std::fs::create_dir_all(blocked.join("x")).unwrap();
+        assert!(sync_mark(&blocked.join("x"), true, || unreachable!("prośba mimo błędu zapisu")).is_err());
         // Ponowna instalacja bez odpowiedzi nie zabiera znacznika poprzedniej; odrzucona – tak, bo wpisu już nie ma.
         assert!(sync_mark(&mark, true, || answer(None, Err("cisza"))).is_err());
         assert!(mark.is_file(), "znacznik poprzedniej instalacji");
