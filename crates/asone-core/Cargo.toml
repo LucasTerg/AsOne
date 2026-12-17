@@ -28,6 +28,12 @@ miniz_oxide = "0.8"
 zip = { version = "9.7", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Zewnętrzne dodatki (`plugin`): podpis Ed25519 z `ring` (ta sama biblioteka co HTTPS w AsOne), skróty SHA-256,
+# opis w JSON.
+ring = "0.17"
+sha2 = "0.11"
+serde_json = "1"
+base64 = "0.22"
 # AVIF (czysty Rust: avif-decode = avif-parse + rav1d; w przeglądarce rav1d nie ma wątków).
 # avif-decode z łatką: rav1d bez asm (vendor/avif-decode/ASONE-PATCH.md).
 avif-decode = { version = "3", optional = true, default-features = false }

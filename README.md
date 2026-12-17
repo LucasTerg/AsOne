@@ -164,6 +164,11 @@ z przeglądarki”, a w Opcjach dodatku „Połącz z AsOne” (AsOne zapyta o z
 „Zainstaluj mostek na stałe” w tej samej sekcji sprawia, że zdjęcia docierają także przy zamkniętym AsOne
 (szczegóły: [docs/integracje.md](docs/integracje.md#mostek-na-stałe)).
 
+**Zewnętrzne dodatki** (komputer): Ustawienia › Preferencje › **Zewnętrzne dodatki** › Załaduj… – plik `.asone`
+z dodatkiem. AsOne sprawdza jego podpis bez internetu i ładuje tylko dodatki podpisane zaufanym kluczem; tryb
+dewelopera pozwala ładować własne, niepodpisane dodatki z folderu. Jak napisać i spakować dodatek:
+[docs/zewnetrzne-dodatki.md](docs/zewnetrzne-dodatki.md).
+
 **Narzędzia AI** (panel narzędzi, zakładki – każde narzędzie można wyłączyć w Preferencjach, wtedy
 znika z panelu i z menu zdjęcia):
 
@@ -278,6 +283,7 @@ asone-cli names "Kubek ASONE Classic" -c 3
 asone-cli inspect zdjecia/
 asone-cli export -n "Kubek ASONE Classic" --max-long-side 1200 --margin 40 --square IMG_*.jpg
 asone-cli export -n "buty" -o web --background "#FFFFFF" --crop 0.1,0,0.9,1 --json a.jpg b.png
+asone-cli plugin pack moj-dodatek --key klucz.pem    # paczka .asone zewnętrznego dodatku
 ```
 
 Pliki są numerowane w kolejności podania. Kod wyjścia: 0 – wszystko zapisane, 1 – część plików

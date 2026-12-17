@@ -212,6 +212,14 @@ pub struct AsOneApp {
     /// Pytanie dodatku o połączenie, dla którego okno już wysunięto na wierzch.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pair_shown: Option<u64>,
+    /// Zewnętrzny dodatek pasujący do tego pytania (nazwa, wersja, podpis) – liczony raz na pytanie.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pair_plugin: Option<String>,
+    /// Zewnętrzne dodatki w katalogu danych i ich lista dla Preferencji (odczyt przy otwarciu sekcji).
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    plugins: crate::plugins::Plugins,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    plugin_list: Option<crate::plugins::PluginList>,
     report: Option<ExportReport>,
     ai_download: Option<AiDownload>,
     dialogs: Dialogs,
@@ -390,6 +398,12 @@ impl AsOneApp {
             addons: crate::addons::ReceiverState::default(),
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             pair_shown: None,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            pair_plugin: None,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            plugins: crate::plugins::Plugins::default(),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            plugin_list: None,
             report: None,
             ai_download: None,
             dialogs: Dialogs::default(),
@@ -543,8 +557,13 @@ impl AsOneApp {
         };
         if self.pair_shown != Some(request.id) {
             self.pair_shown = Some(request.id);
+            self.pair_plugin = self
+                .plugins
+                .for_origin(&request.origin)
+                .map(|(m, signer)| format!("{} {} ({})", m.name, m.version, crate::plugins::signer_label(&signer)));
             bring_to_front(ctx);
         }
+        let plugin = self.pair_plugin.clone();
         let pal = theme::p();
         let mut answer = None;
         egui::Window::new(t!("Połączyć dodatek z AsOne?"))
@@ -567,6 +586,11 @@ impl AsOneApp {
                     ui.colored_label(pal.text_dim, t!("Identyfikator:"));
                     ui.monospace(crate::prefs::extension_id(&request.origin));
                     ui.end_row();
+                    if let Some(plugin) = &plugin {
+                        ui.colored_label(pal.text_dim, t!("Zewnętrzny dodatek:"));
+                        ui.label(plugin);
+                        ui.end_row();
+                    }
                 });
                 if request.replaces {
                     ui.add_space(4.0);
@@ -655,6 +679,73 @@ impl AsOneApp {
     #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     fn addons_view(&mut self) -> Option<crate::prefs::AddonsView> {
         None
+    }
+
+    /// Zewnętrzne dodatki dla Preferencji – tylko przy otwartej sekcji; lista czytana przy jej otwarciu i po zmianach.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    fn plugins_view(&mut self) -> Option<crate::prefs::PluginsView> {
+        use crate::plugins::Source;
+        use crate::prefs::{PluginRow, PluginStatus};
+        if !self.prefs.open || self.prefs.section != crate::settings::PrefsSection::Plugins {
+            self.plugin_list = None;
+            return None;
+        }
+        let plugins = &self.plugins;
+        let list = self.plugin_list.get_or_insert_with(|| plugins.list());
+        let paired = self.addons.paired();
+        let rows = list
+            .items
+            .iter()
+            .map(|item| {
+                let (path, folder) = match &item.source {
+                    Source::Package(path) => (path.clone(), false),
+                    Source::Folder(path) => (path.clone(), true),
+                };
+                match &item.loaded {
+                    Ok((m, signer)) => PluginRow {
+                        path,
+                        folder,
+                        title: Some(format!("{} {}", m.name, m.version)),
+                        id: m.id.clone(),
+                        signer: crate::plugins::signer_label(signer),
+                        status: if item.active { PluginStatus::Active } else { PluginStatus::NeedsDeveloper },
+                        browser: m
+                            .chrome_id
+                            .as_ref()
+                            .map(|id| paired.addons.iter().any(|a| crate::prefs::extension_id(&a.origin) == id.as_str())),
+                        network: m.network.clone(),
+                        code: m.code.is_some(),
+                    },
+                    Err(e) => PluginRow {
+                        path,
+                        folder,
+                        title: None,
+                        id: String::new(),
+                        signer: String::new(),
+                        status: PluginStatus::Error(e.clone()),
+                        browser: None,
+                        network: Vec::new(),
+                        code: false,
+                    },
+                }
+            })
+            .collect();
+        Some(crate::prefs::PluginsView { developer: list.developer, rows, error: list.error.clone() })
+    }
+
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    fn plugins_view(&mut self) -> Option<crate::prefs::PluginsView> {
+        None
+    }
+
+    /// Wynik „Załaduj…” w Preferencjach › Zewnętrzne dodatki.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    fn load_plugin(&mut self, path: &std::path::Path) {
+        match self.plugins.load(path) {
+            Ok(name) => self.toast(t!("Załadowano dodatek „{name}”", name = name), false),
+            Err(e) => self.toast(t!("Nie udało się załadować dodatku: {e}", e = crate::i18n::tr_core(&e)), true),
+        }
+        self.plugin_list = None;
     }
 
     /// Android: zdarzenia z powłoki Kotlin (zdjęcia, schowek, tekst) i kolor ikon paska stanu.
@@ -974,6 +1065,10 @@ impl AsOneApp {
                 PickerEvent::Files(sources, skipped) => self.add_sources(sources, skipped),
                 PickerEvent::OutputFolder(dir) => self.out_dir = Some(dir),
                 PickerEvent::AddonsFolder(dir) => self.prefs.set_addons_folder(dir),
+                #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                PickerEvent::Plugin(path) => self.load_plugin(&path),
+                #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+                PickerEvent::Plugin(_) => {}
                 PickerEvent::OverlayImage(id, result) => match result {
                     Ok(img) => {
                         if let Some(doc) = self.docs.get_mut(&id) {
@@ -1477,7 +1572,8 @@ impl AsOneApp {
         self.pair_dialog(&ctx);
         let view = self.ai_download.as_ref().map(|d| DownloadView { model: d.model, done: d.done, total: d.total });
         let addons = self.addons_view();
-        let prefs = self.prefs.show(&ctx, view.as_ref(), self.auto_paste_paused_session, addons.as_ref());
+        let plugins = self.plugins_view();
+        let prefs = self.prefs.show(&ctx, view.as_ref(), self.auto_paste_paused_session, addons.as_ref(), plugins.as_ref());
         if prefs.resume_hover_paste {
             self.auto_paste_paused_session = false;
             self.hover_ignored_clip = None;
@@ -1557,6 +1653,34 @@ impl AsOneApp {
                 let typed = self.prefs.draft_addons_folder().trim();
                 let start = if typed.is_empty() { self.addons.default_folder().to_path_buf() } else { PathBuf::from(typed) };
                 self.pickers.pick_addons_folder(Some(start));
+            }
+            if let Some(folder) = prefs.plugin_pick {
+                self.pickers.pick_plugin(folder);
+            }
+            if let Some(path) = prefs.plugin_remove {
+                use crate::plugins::Source;
+                let source = self.plugin_list.as_ref().and_then(|list| {
+                    list.items
+                        .iter()
+                        .map(|item| &item.source)
+                        .find(|s| matches!(s, Source::Package(p) | Source::Folder(p) if *p == path))
+                        .cloned()
+                });
+                if let Some(source) = source
+                    && let Err(e) = self.plugins.remove(&source)
+                {
+                    self.toast(t!("Nie udało się wyrzucić dodatku: {e}", e = e), true);
+                }
+                self.plugin_list = None;
+            }
+            if let Some(on) = prefs.plugin_developer {
+                if let Err(e) = self.plugins.set_developer(on) {
+                    self.toast(t!("Tryb dewelopera: {e}", e = e), true);
+                }
+                self.plugin_list = None;
+            }
+            if prefs.plugin_reload {
+                self.plugin_list = None;
             }
         }
         #[cfg(target_os = "android")]

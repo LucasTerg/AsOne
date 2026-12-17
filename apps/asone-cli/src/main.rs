@@ -1,7 +1,9 @@
-//! `asone-cli` – AsOne bez okna: eksport paczek zdjęć, podgląd nazw, inspekcja i serwer MCP.
+//! `asone-cli` – AsOne bez okna: eksport paczek zdjęć, podgląd nazw, inspekcja, serwer MCP i paczki
+//! zewnętrznych dodatków.
 
 mod mcp;
 mod options;
+mod plugin;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -62,6 +64,9 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         automation_write_root: Option<PathBuf>,
     },
+    /// Zewnętrzne dodatki: klucze, budowanie i sprawdzanie paczek `.asone`.
+    #[command(subcommand)]
+    Plugin(plugin::PluginCommand),
 }
 
 #[derive(clap::Args)]
@@ -217,6 +222,7 @@ fn main() -> ExitCode {
             }
         }
         Command::Inspect { inputs, json } => inspect(inputs, json),
+        Command::Plugin(command) => plugin::run(command).map(|()| true),
         Command::Mcp { automation_read_root, automation_write_root } => {
             match workspace::Workspace::new(automation_read_root.as_deref(), automation_write_root.as_deref()) {
                 Err(e) => {
