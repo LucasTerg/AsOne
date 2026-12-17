@@ -704,9 +704,7 @@ pub fn install() -> Result<(), String> {
     let (entry, dir) = paths()?;
     if flatpak_id().is_some() {
         let _lock = lock_entry(&dir)?;
-        portal::autostart(true)?;
-        let mark = dir.join(PORTAL_MARK);
-        std::fs::write(&mark, b"").map_err(|e| format!("{}: {e}", mark.display()))?;
+        sync_mark(&dir.join(PORTAL_MARK), true, || portal::autostart(true))?;
     } else {
         // Program ustalany pod blokadą: aktualizacja usuwa stary plik pod tą samą blokadą, więc wpis nie wskaże
         // usuniętego pliku.
@@ -732,14 +730,43 @@ pub fn uninstall() -> Result<(), String> {
     let (entry, dir) = paths()?;
     if flatpak_id().is_some() {
         let _lock = lock_entry(&dir)?;
-        portal::autostart(false)?;
-        let mark = dir.join(PORTAL_MARK);
-        return match std::fs::remove_file(&mark) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", mark.display())),
-            _ => Ok(()),
-        };
+        return sync_mark(&dir.join(PORTAL_MARK), false, || portal::autostart(false));
     }
     remove_entry(&entry, &dir)
+}
+
+/// Odpowiedź portalu na prośbę o autostart mostka.
+struct PortalAnswer {
+    /// Czy wpis autostartu jest włączony po odpowiedzi – także po odmowie, bo portal wtedy go wyłącza; `None` – bez
+    /// odpowiedzi, stan nieznany.
+    entry: Option<bool>,
+    /// Wynik dla użytkownika.
+    result: Result<(), String>,
+}
+
+impl PortalAnswer {
+    fn failed(error: String) -> Self {
+        Self { entry: None, result: Err(error) }
+    }
+}
+
+/// Flatpak: znacznik zgodny z wpisem autostartu po prośbie do portalu (`request`). Przy „Zainstaluj” znacznik jest już
+/// w trakcie prośby (błąd zapisu, np. pełny dysk, przerywa przed nią), przy „Odinstaluj” zostaje do odpowiedzi – przy
+/// niewidocznym katalogu autostartu to on trzyma mostek przy życiu. Potem odpowiada wpisowi z odpowiedzi portalu, a bez
+/// odpowiedzi – stanowi sprzed prośby.
+fn sync_mark(mark: &Path, enable: bool, request: impl FnOnce() -> PortalAnswer) -> Result<(), String> {
+    let had_mark = mark.is_file();
+    if enable {
+        std::fs::write(mark, b"").map_err(|e| format!("{}: {e}", mark.display()))?;
+    }
+    let answer = request();
+    let marked = if answer.entry.unwrap_or(had_mark) {
+        std::fs::write(mark, b"")
+    } else {
+        std::fs::remove_file(mark).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+    };
+    answer.result?;
+    marked.map_err(|e| format!("{}: {e}", mark.display()))
 }
 
 /// Portal „Background” (Flatpak): wpis autostartu mostka tworzy i usuwa system. Odpowiedź przychodzi sygnałem
@@ -756,14 +783,35 @@ mod portal {
     const REQUEST: &str = "org.freedesktop.portal.Request";
     /// Czas na odpowiedź – także na decyzję użytkownika w oknie zgody.
     const WAIT: Duration = Duration::from_secs(180);
+    /// Czas na odpowiedź na samo wywołanie D-Bus (okno zgody nie blokuje wywołania).
+    const CALL: Duration = Duration::from_secs(25);
 
     fn failed(e: impl std::fmt::Display) -> String {
         t!("Portal systemu: {e}", e = e)
     }
 
     /// Włącza (`true`) albo wyłącza uruchamianie mostka (`asone --mostek`) przy logowaniu.
-    pub fn autostart(enable: bool) -> Result<(), String> {
-        let conn = zbus::blocking::Connection::session().map_err(failed)?;
+    pub fn autostart(enable: bool) -> super::PortalAnswer {
+        match ask(enable) {
+            Ok((code, entry)) => answer(enable, code, entry),
+            Err(error) => super::PortalAnswer::failed(error),
+        }
+    }
+
+    /// Wynik z kodu odpowiedzi i stanu wpisu. Portal przy odmowie wyłącza autostart, więc „Odinstaluj” się wtedy udaje.
+    pub(super) fn answer(enable: bool, code: u32, entry: bool) -> super::PortalAnswer {
+        let result = match code {
+            _ if entry == enable => Ok(()),
+            1 => Err(t!("Anulowano w oknie systemu.").to_string()),
+            0 if enable => Err(t!("System nie pozwolił uruchamiać mostka przy logowaniu.").to_string()),
+            _ => Err(t!("System odmówił.").to_string()),
+        };
+        super::PortalAnswer { entry: Some(entry), result }
+    }
+
+    /// Prośba do portalu: kod odpowiedzi i czy wpis autostartu jest po niej włączony.
+    fn ask(enable: bool) -> Result<(u32, bool), String> {
+        let conn = zbus::blocking::connection::Builder::session().and_then(|b| b.method_timeout(CALL).build()).map_err(failed)?;
         let sender = conn.unique_name().map(|name| name.trim_start_matches(':').replace('.', "_")).ok_or_else(|| failed("?"))?;
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
         let token = format!("asone_mostek_{}_{nanos}", std::process::id());
@@ -781,6 +829,7 @@ mod portal {
             .call_method(Some(DEST), PATH, Some("org.freedesktop.portal.Background"), "RequestBackground", &("", options))
             .map_err(failed)?;
         let returned: OwnedObjectPath = reply.body().deserialize().map_err(failed)?;
+        let request_path = returned.clone();
         if returned.as_str() != handle.as_str() {
             // Starszy portal z inną ścieżką prośby niż przewidziana.
             let request = zbus::blocking::Proxy::new(&conn, DEST, returned.into_inner(), REQUEST).map_err(failed)?;
@@ -790,25 +839,23 @@ mod portal {
         crate::platform::spawn_detached("portal", move || {
             let _ = tx.send(responses.next());
         });
-        let message = rx.recv_timeout(WAIT).ok().flatten().ok_or_else(|| t!("Portal systemu nie odpowiedział.").to_string())?;
+        let no_answer = || t!("Portal systemu nie odpowiedział.").to_string();
+        let Ok(message) = rx.recv_timeout(WAIT) else {
+            // „Close” kończy okno zgody – późna zgoda nie zmieni już wpisu. Zamknięcie połączenia kończy wątek nasłuchu.
+            let _ = conn.call_method(Some(DEST), request_path.as_str(), Some(REQUEST), "Close", &());
+            let _ = conn.close();
+            return Err(no_answer());
+        };
+        let message = message.ok_or_else(no_answer)?;
         let (code, results): (u32, HashMap<String, OwnedValue>) = message.body().deserialize().map_err(failed)?;
-        match code {
-            0 => {}
-            1 => return Err(t!("Anulowano w oknie systemu.").to_string()),
-            _ => return Err(t!("System odmówił.").to_string()),
-        }
-        let autostart = results.get("autostart").is_some_and(|value| matches!(&**value, Value::Bool(true)));
-        if enable && !autostart {
-            return Err(t!("System nie pozwolił uruchamiać mostka przy logowaniu.").to_string());
-        }
-        Ok(())
+        Ok((code, results.get("autostart").is_some_and(|value| matches!(&**value, Value::Bool(true)))))
     }
 }
 
 #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "android")))))]
 mod portal {
-    pub fn autostart(_enable: bool) -> Result<(), String> {
-        Err(t!("W tym systemie mostek na stałe jeszcze nie działa.").to_string())
+    pub fn autostart(_enable: bool) -> super::PortalAnswer {
+        super::PortalAnswer::failed(t!("W tym systemie mostek na stałe jeszcze nie działa.").to_string())
     }
 }
 
@@ -1009,6 +1056,55 @@ mod tests {
         std::fs::write(&entry, PORTAL_ENTRY.replace(" --mostek", "")).unwrap();
         assert!(!portal_installed(&entry, &mark), "wpis bez mostka");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn znacznik_zgodny_z_portalem() {
+        let dir = temp_dir("znacznik");
+        let mark = dir.join("znacznik");
+        let answer = |entry, result: Result<(), &str>| PortalAnswer { entry, result: result.map_err(str::to_string) };
+        // Zainstaluj: znacznik jest już w trakcie prośby; po odmowie (portal wyłącza wtedy wpis) i bez odpowiedzi znika.
+        assert_eq!(sync_mark(&mark, true, || answer(Some(false), Err("odmowa"))), Err("odmowa".into()));
+        assert!(!mark.exists());
+        assert!(sync_mark(&mark, true, || answer(None, Err("cisza"))).is_err());
+        assert!(!mark.exists());
+        sync_mark(&mark, true, || {
+            assert!(mark.is_file(), "znacznik przed prośbą");
+            answer(Some(true), Ok(()))
+        })
+        .unwrap();
+        assert!(mark.is_file());
+        // Ponowna instalacja bez odpowiedzi nie zabiera znacznika poprzedniej; odrzucona – tak, bo wpisu już nie ma.
+        assert!(sync_mark(&mark, true, || answer(None, Err("cisza"))).is_err());
+        assert!(mark.is_file(), "znacznik poprzedniej instalacji");
+        assert!(sync_mark(&mark, true, || answer(Some(false), Err("odmowa"))).is_err());
+        assert!(!mark.exists(), "odmowa wyłączyła wpis");
+        // Odinstaluj: znacznik zostaje w trakcie prośby i bez odpowiedzi, znika z wyłączonym wpisem.
+        sync_mark(&mark, true, || answer(Some(true), Ok(()))).unwrap();
+        assert!(sync_mark(&mark, false, || answer(None, Err("cisza"))).is_err());
+        assert!(mark.is_file(), "bez odpowiedzi zostaje");
+        sync_mark(&mark, false, || {
+            assert!(mark.is_file(), "znacznik w trakcie prośby");
+            answer(Some(false), Ok(()))
+        })
+        .unwrap();
+        assert!(!mark.exists());
+        assert!(sync_mark(&mark, false, || answer(None, Err("cisza"))).is_err());
+        assert!(!mark.exists(), "odinstalowanie bez odpowiedzi nie tworzy znacznika");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    #[test]
+    fn odpowiedz_portalu() {
+        let short = |a: PortalAnswer| (a.entry, a.result.is_ok());
+        assert_eq!(short(portal::answer(true, 0, true)), (Some(true), true));
+        assert_eq!(short(portal::answer(true, 0, false)), (Some(false), false), "zgoda bez autostartu");
+        assert_eq!(short(portal::answer(true, 1, false)), (Some(false), false));
+        // Odmowa przy „Odinstaluj” też wyłącza wpis – cel osiągnięty.
+        assert_eq!(short(portal::answer(false, 1, false)), (Some(false), true));
+        assert_eq!(short(portal::answer(false, 0, false)), (Some(false), true));
+        assert_eq!(short(portal::answer(false, 2, true)), (Some(true), false));
     }
 
     #[test]

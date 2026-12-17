@@ -817,6 +817,7 @@ pub static EN: &[(&str, &str)] = &[
     ("Plik AsOne zniknął (aktualizacja?) – uruchom AsOne ponownie: {path}", "The AsOne file is gone (update?) – start AsOne again: {path}"),
     ("W tym systemie mostek na stałe jeszcze nie działa.", "The permanent bridge does not work on this system yet."),
     ("Czekam na system…", "Waiting for the system…"),
+    ("akcja nie została wykonana", "the action was not carried out"),
     ("Portal systemu: {e}", "System portal: {e}"),
     ("Portal systemu nie odpowiedział.", "The system portal did not respond."),
     ("Anulowano w oknie systemu.", "Cancelled in the system dialog."),

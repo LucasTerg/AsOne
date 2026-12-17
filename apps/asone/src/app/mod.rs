@@ -1521,7 +1521,8 @@ impl AsOneApp {
             if let Some(rx) = &self.bridge_rx {
                 let done = match rx.try_recv() {
                     Ok(result) => Some(result),
-                    Err(crossbeam_channel::TryRecvError::Disconnected) => Some(Ok(())),
+                    // Wątek nie wystartował albo skończył bez wyniku – akcja się nie wykonała.
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => Some(Err(t!("akcja nie została wykonana").to_string())),
                     Err(crossbeam_channel::TryRecvError::Empty) => None,
                 };
                 if let Some(result) = done {
