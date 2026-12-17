@@ -134,6 +134,7 @@ build_flatpak() {
     --device=dri \
     --share=network \
     --filesystem=xdg-pictures --filesystem=xdg-download --filesystem=xdg-documents --filesystem=xdg-desktop \
+    --filesystem=xdg-config/autostart:ro \
     </dev/null
   flatpak build-export "$repo" "$app" stable </dev/null >/dev/null
   local out="$DIST/AsOne-$VERSION-$ARCH.flatpak"

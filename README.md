@@ -233,8 +233,9 @@ packaging/linux/package.sh              # dist/AsOne-<wersja>-x86_64.AppImage + 
 - **Flatpak** – `io.github.lucasterg.AsOne`, runtime `org.freedesktop.Platform 26.08`; potrzebne jest
   tylko polecenie `flatpak` (bez flatpak-buildera i SDK). Instalacja:
   `flatpak install --user dist/AsOne-<wersja>-x86_64.flatpak`. Uprawnienia: Wayland/X11, GPU, sieć
-  (pobieranie modelu AI), foldery Obrazy / Pobrane / Dokumenty / Pulpit – bez wychodzenia poza
-  piaskownicę (dlatego „Edytuj w GIMP” w Flatpaku tylko podpowiada, jak otworzyć plik).
+  (pobieranie modelu AI), foldery Obrazy / Pobrane / Dokumenty / Pulpit, odczyt katalogu autostartu
+  (mostek na stałe) – bez wychodzenia poza piaskownicę (dlatego „Edytuj w GIMP” w Flatpaku tylko
+  podpowiada, jak otworzyć plik).
 - **Wtyczka WebGPU** (akceleracja GPU modeli AI, [niżej](#akceleracja-gpu)) – `packaging/linux/webgpu-ep.sh`
   pobiera przypiętą wersję z PyPI (z kontrolą SHA-256) do `usr/lib` w AppImage i Flatpaku, a w tar.gz
   obok programu; `WEBGPU_EP=0` buduje paczki bez niej (modele liczą się wtedy na CPU).
