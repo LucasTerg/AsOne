@@ -29,8 +29,9 @@ Przełącznik na dole sekcji. Z nim AsOne ładuje także:
 - paczki bez podpisu albo podpisane kluczem spoza listy zaufanych.
 
 Takie dodatki są na liście oznaczone jako niepodpisane albo z nieznanym kluczem. Po wyłączeniu trybu zostają na
-liście, ale nie działają. Uszkodzony podpis (zmieniony, dodany albo usunięty plik) jest błędem zawsze, także
-w trybie dewelopera.
+liście, ale nie działają. Paczka bez zaufanego podpisu nie zastępuje dodatku podpisanego zaufanym kluczem –
+żeby testować własną wersję, najpierw go wyrzuć. Uszkodzony podpis (zmieniony, dodany albo usunięty plik) jest
+błędem zawsze, także w trybie dewelopera.
 
 ## Folder dodatku
 

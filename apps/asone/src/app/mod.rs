@@ -216,6 +216,9 @@ pub struct AsOneApp {
     /// (nowe pytanie albo zmiana dodatków w Preferencjach).
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pair_plugin: Option<Option<String>>,
+    /// Czy okno miało fokus w poprzedniej klatce – po powrocie do okna opis dodatku liczony od nowa.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pair_focused: bool,
     /// Zewnętrzne dodatki w katalogu danych i ich lista dla Preferencji (odczyt przy otwarciu sekcji).
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     plugins: crate::plugins::Plugins,
@@ -402,6 +405,8 @@ impl AsOneApp {
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             pair_plugin: None,
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            pair_focused: false,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             plugins: crate::plugins::Plugins::default(),
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             plugin_list: None,
@@ -552,6 +557,12 @@ impl AsOneApp {
     /// „Połącz z AsOne” w dodatku: okno wysuwa się na wierzch i pyta o zgodę.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     fn pair_dialog(&mut self, ctx: &egui::Context) {
+        // Dodatki mogły się zmienić w innym oknie AsOne – po powrocie do okna opis od nowa (nie w każdej klatce).
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.pair_focused {
+            self.pair_plugin = None;
+        }
+        self.pair_focused = focused;
         let Some(request) = self.addons.pending_question() else {
             self.pair_shown = None;
             return;

@@ -861,6 +861,7 @@ pub static EN: &[(&str, &str)] = &[
     ("Folder bez podpisu da się załadować tylko w trybie dewelopera.", "An unsigned folder can be loaded only in developer mode."),
     ("Dodatek „{id}” jest już załadowany – najpierw go wyrzuć.", "The add-on “{id}” is already loaded – remove it first."),
     ("Dodatek „{id}” jest już załadowany z innego miejsca", "The add-on “{id}” is already loaded from another location"),
+    ("Dodatek „{id}” jest załadowany z zaufanym podpisem – paczka bez niego go nie zastąpi. Najpierw go wyrzuć.", "The add-on “{id}” is loaded with a trusted signature – a package without one won’t replace it. Remove it first."),
     ("Paczka podpisana nieznanym kluczem – załadujesz ją tylko w trybie dewelopera.", "The package is signed with an unknown key – it can be loaded only in developer mode."),
     ("Paczka bez podpisu – załadujesz ją tylko w trybie dewelopera.", "The package is unsigned – it can be loaded only in developer mode."),
     ("{path}: poza katalogiem dodatków", "{path}: outside the add-ons folder"),

@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use asone_core::plugin::{self, Manifest, Signer};
+use asone_core::plugin::{self, Manifest, Signer, TrustedKey};
 use serde::{Deserialize, Serialize};
 
 use crate::addons::{create_private_dir, write_private};
@@ -59,18 +59,20 @@ pub struct PluginList {
 /// Dostęp do zewnętrznych dodatków w katalogu danych.
 pub struct Plugins {
     root: Option<PathBuf>,
+    /// Zaufane klucze – w programie [`plugin::TRUSTED_KEYS`].
+    trusted: &'static [TrustedKey],
 }
 
 impl Default for Plugins {
     fn default() -> Self {
-        Self { root: eframe::storage_dir("asone").map(|dir| dir.join(DIR)) }
+        Self { root: eframe::storage_dir("asone").map(|dir| dir.join(DIR)), trusted: plugin::TRUSTED_KEYS }
     }
 }
 
 impl Plugins {
     #[cfg(test)]
     fn with(root: PathBuf) -> Self {
-        Self { root: Some(root) }
+        Self { root: Some(root), trusted: plugin::TRUSTED_KEYS }
     }
 
     fn root(&self) -> Result<&Path, String> {
@@ -112,7 +114,7 @@ impl Plugins {
         };
         let mut items = Vec::new();
         for path in self.packages() {
-            let loaded = read_package(&path);
+            let loaded = read_package(&path, self.trusted);
             let active = loaded.as_ref().is_ok_and(|(_, signer)| signer.trusted() || state.developer);
             items.push(Item { source: Source::Package(path), loaded, active });
         }
@@ -175,7 +177,7 @@ impl Plugins {
             return Ok(manifest.name);
         }
         let bytes = read_limited(path)?;
-        let package = plugin::open_package(&bytes, plugin::TRUSTED_KEYS)?;
+        let package = plugin::open_package(&bytes, self.trusted)?;
         if !state.developer {
             match &package.signer {
                 Signer::Trusted(_) => {}
@@ -189,6 +191,17 @@ impl Plugins {
         let target = self.root()?.join(format!("{}.{}", manifest.id, plugin::EXTENSION));
         if taken(&manifest.id, &Source::Package(target.clone())) {
             return Err(t!("Dodatek „{id}” jest już załadowany – najpierw go wyrzuć.", id = manifest.id));
+        }
+        // Zaufanej kopii nie zastępuje paczka bez zaufanego podpisu (np. wersja testowa w trybie dewelopera) – inaczej
+        // po wyłączeniu trybu nie zostaje żadna działająca wersja. Najpierw „Wyrzuć”, świadomie.
+        let replaces_trusted = existing
+            .iter()
+            .any(|item| matches!(&item.source, Source::Package(p) if *p == target) && item.loaded.as_ref().is_ok_and(|(_, s)| s.trusted()));
+        if replaces_trusted && !package.signer.trusted() {
+            return Err(t!(
+                "Dodatek „{id}” jest załadowany z zaufanym podpisem – paczka bez niego go nie zastąpi. Najpierw go wyrzuć.",
+                id = manifest.id
+            ));
         }
         create_private_dir(self.root()?)?;
         write_private(&target, &bytes)?;
@@ -236,8 +249,8 @@ impl Plugins {
     }
 }
 
-fn read_package(path: &Path) -> Result<(Manifest, Signer), String> {
-    let package = plugin::open_package(&read_limited(path)?, plugin::TRUSTED_KEYS)?;
+fn read_package(path: &Path, trusted: &[TrustedKey]) -> Result<(Manifest, Signer), String> {
+    let package = plugin::open_package(&read_limited(path)?, trusted)?;
     // Plik w katalogu dodatków nazywa się jak dodatek – inna nazwa to plik podrzucony obok.
     if path.file_stem().and_then(|s| s.to_str()) != Some(package.manifest.id.as_str()) {
         return Err(t!("Nazwa pliku nie pasuje do identyfikatora dodatku").to_string());
@@ -288,15 +301,19 @@ mod tests {
 
     /// Paczka niepodpisana albo podpisana kluczem spoza listy zaufanych (w testach lista jest pusta).
     fn package(dir: &Path, id: &str, signed: bool) -> PathBuf {
+        let key = signed.then(|| SigningKey::from_pem(&SigningKey::generate().unwrap()).unwrap());
+        package_with(dir, id, key.as_ref())
+    }
+
+    fn package_with(dir: &Path, id: &str, key: Option<&SigningKey>) -> PathBuf {
         let text = manifest(id);
         let p = Plugin {
             manifest: plugin::parse_manifest(text.as_bytes()).unwrap(),
             signer: Signer::Unsigned,
             files: BTreeMap::from([(plugin::MANIFEST.to_string(), text.into_bytes())]),
         };
-        let key = signed.then(|| SigningKey::from_pem(&SigningKey::generate().unwrap()).unwrap());
         let path = dir.join(format!("{id}-pobrany.asone"));
-        std::fs::write(&path, plugin::pack(&p, key.as_ref()).unwrap()).unwrap();
+        std::fs::write(&path, plugin::pack(&p, key).unwrap()).unwrap();
         path
     }
 
@@ -364,6 +381,27 @@ mod tests {
         assert!(plugins.list().items.is_empty());
         assert!(folder.join(plugin::MANIFEST).exists());
         assert!(plugins.remove(&Source::Package(tmp.join("a-pobrany.asone"))).is_err(), "tylko pliki z katalogu dodatków");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn zaufana_kopia_nie_znika() {
+        let tmp = temp("zaufana");
+        let key = SigningKey::from_pem(&SigningKey::generate().unwrap()).unwrap();
+        let public: &'static str = Box::leak(key.public_hex().into_boxed_str());
+        let trusted: &'static [TrustedKey] = Box::leak(Box::new([TrustedKey { owner: "test", public }]));
+        let plugins = Plugins { root: Some(tmp.join("plugins")), trusted };
+        plugins.load(&package_with(&tmp, "a", Some(&key))).unwrap();
+        plugins.set_developer(true).unwrap();
+        // W trybie dewelopera paczka bez zaufanego podpisu nie nadpisuje zaufanej kopii.
+        assert!(plugins.load(&package(&tmp, "a", false)).unwrap_err().contains("zaufanym podpisem"));
+        assert!(plugins.load(&package(&tmp, "a", true)).unwrap_err().contains("zaufanym podpisem"));
+        let list = plugins.list();
+        assert!(matches!(&list.items[0].loaded, Ok((_, Signer::Trusted("test")))));
+        // Zaufana aktualizacja – tak; po „Wyrzuć” – także wersja testowa.
+        plugins.load(&package_with(&tmp, "a", Some(&key))).unwrap();
+        plugins.remove(&list.items[0].source).unwrap();
+        plugins.load(&package(&tmp, "a", false)).unwrap();
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
