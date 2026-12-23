@@ -212,9 +212,10 @@ pub struct AsOneApp {
     /// Pytanie dodatku o połączenie, dla którego okno już wysunięto na wierzch.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pair_shown: Option<u64>,
-    /// Zewnętrzny dodatek pasujący do tego pytania (nazwa, wersja, podpis) – liczony raz na pytanie.
+    /// Zewnętrzny dodatek pasujący do tego pytania (nazwa, wersja, podpis); `None` – do policzenia na nowo
+    /// (nowe pytanie albo zmiana dodatków w Preferencjach).
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    pair_plugin: Option<String>,
+    pair_plugin: Option<Option<String>>,
     /// Zewnętrzne dodatki w katalogu danych i ich lista dla Preferencji (odczyt przy otwarciu sekcji).
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     plugins: crate::plugins::Plugins,
@@ -557,13 +558,18 @@ impl AsOneApp {
         };
         if self.pair_shown != Some(request.id) {
             self.pair_shown = Some(request.id);
-            self.pair_plugin = self
-                .plugins
-                .for_origin(&request.origin)
-                .map(|(m, signer)| format!("{} {} ({})", m.name, m.version, crate::plugins::signer_label(&signer)));
+            self.pair_plugin = None;
             bring_to_front(ctx);
         }
-        let plugin = self.pair_plugin.clone();
+        let plugins = &self.plugins;
+        let plugin = self
+            .pair_plugin
+            .get_or_insert_with(|| {
+                plugins
+                    .for_origin(&request.origin)
+                    .map(|(m, signer)| format!("{} {} ({})", m.name, m.version, crate::plugins::signer_label(&signer)))
+            })
+            .clone();
         let pal = theme::p();
         let mut answer = None;
         egui::Window::new(t!("Połączyć dodatek z AsOne?"))
@@ -745,7 +751,15 @@ impl AsOneApp {
             Ok(name) => self.toast(t!("Załadowano dodatek „{name}”", name = name), false),
             Err(e) => self.toast(t!("Nie udało się załadować dodatku: {e}", e = crate::i18n::tr_core(&e)), true),
         }
+        self.plugins_changed();
+    }
+
+    /// Po zmianie dodatków (załadowanie, „Wyrzuć”, tryb dewelopera, „Wczytaj ponownie”): lista w Preferencjach
+    /// i opis dodatku w otwartym pytaniu o połączenie liczone od nowa.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    fn plugins_changed(&mut self) {
         self.plugin_list = None;
+        self.pair_plugin = None;
     }
 
     /// Android: zdarzenia z powłoki Kotlin (zdjęcia, schowek, tekst) i kolor ikon paska stanu.
@@ -1671,16 +1685,16 @@ impl AsOneApp {
                 {
                     self.toast(t!("Nie udało się wyrzucić dodatku: {e}", e = e), true);
                 }
-                self.plugin_list = None;
+                self.plugins_changed();
             }
             if let Some(on) = prefs.plugin_developer {
                 if let Err(e) = self.plugins.set_developer(on) {
                     self.toast(t!("Tryb dewelopera: {e}", e = e), true);
                 }
-                self.plugin_list = None;
+                self.plugins_changed();
             }
             if prefs.plugin_reload {
-                self.plugin_list = None;
+                self.plugins_changed();
             }
         }
         #[cfg(target_os = "android")]

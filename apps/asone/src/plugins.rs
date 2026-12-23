@@ -18,6 +18,8 @@ use crate::addons::{create_private_dir, write_private};
 
 const DIR: &str = "plugins";
 const STATE: &str = "plugins.json";
+/// Blokada zmian `plugins.json` między oknami AsOne.
+const LOCK: &str = "plugins.lock";
 
 #[derive(Default, Serialize, Deserialize)]
 struct State {
@@ -84,6 +86,17 @@ impl Plugins {
         }
     }
 
+    /// Blokada do końca życia uchwytu: odczyt, zmiana i zapis stanu razem, więc dwa okna nie nadpiszą sobie zmian.
+    fn lock(&self) -> Result<std::fs::File, String> {
+        let root = self.root()?;
+        create_private_dir(root)?;
+        let path = root.join(LOCK);
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path);
+        let file = file.map_err(|e| format!("{}: {e}", path.display()))?;
+        file.lock().map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(file)
+    }
+
     fn save(&self, state: &State) -> Result<(), String> {
         let root = self.root()?;
         create_private_dir(root)?;
@@ -108,6 +121,16 @@ impl Plugins {
             let active = loaded.is_ok() && state.developer;
             items.push(Item { source: Source::Folder(dir.clone()), loaded, active });
         }
+        // Ten sam identyfikator z dwóch miejsc (folder po zmianie opisu): działa pierwszy – paczka przed folderem.
+        let mut ids = std::collections::HashSet::new();
+        for item in &mut items {
+            if let Ok((m, _)) = &item.loaded
+                && !ids.insert(m.id.clone())
+            {
+                item.loaded = Err(t!("Dodatek „{id}” jest już załadowany z innego miejsca", id = m.id));
+                item.active = false;
+            }
+        }
         items.sort_by_cached_key(|item| match &item.loaded {
             Ok((m, _)) => (0, m.name.to_lowercase()),
             Err(_) => (1, String::new()),
@@ -127,6 +150,7 @@ impl Plugins {
     /// „Załaduj…”: paczka `.asone` albo – w trybie dewelopera – folder dodatku. Paczka trafia do katalogu danych
     /// (ta sama nazwa `id` – aktualizacja), folder zostaje na miejscu. Wynik: nazwa dodatku.
     pub fn load(&self, path: &Path) -> Result<String, String> {
+        let _lock = self.lock()?;
         let mut state = self.state()?;
         let existing = self.list().items;
         let taken = |id: &str, source: &Source| {
@@ -185,6 +209,7 @@ impl Plugins {
                 }
             }
             Source::Folder(dir) => {
+                let _lock = self.lock()?;
                 let mut state = self.state()?;
                 state.folders.retain(|d| d != dir);
                 self.save(&state)
@@ -193,6 +218,7 @@ impl Plugins {
     }
 
     pub fn set_developer(&self, on: bool) -> Result<(), String> {
+        let _lock = self.lock()?;
         let mut state = self.state()?;
         state.developer = on;
         self.save(&state)
@@ -302,6 +328,15 @@ mod tests {
         assert_eq!(plugins.load(&folder).unwrap(), "Dodatek c");
         // Ten sam identyfikator z innego źródła – odmowa; ta sama paczka jeszcze raz – aktualizacja.
         std::fs::write(folder.join(plugin::MANIFEST), manifest("a")).unwrap();
+        // Folder zmieniony na identyfikator paczki: działa paczka, folder zostaje na liście z błędem.
+        let list = plugins.list();
+        assert_eq!(list.items.iter().filter(|item| item.active).count(), 1);
+        assert!(list.items.iter().any(|item| matches!(&item.source, Source::Package(_)) && item.active));
+        assert!(
+            list.items.iter().any(
+                |item| matches!(&item.source, Source::Folder(_)) && item.loaded.as_ref().is_err_and(|e| e.contains("z innego miejsca"))
+            )
+        );
         let other = tmp.join("inny");
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join(plugin::MANIFEST), manifest("a")).unwrap();

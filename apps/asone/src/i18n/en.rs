@@ -860,6 +860,7 @@ pub static EN: &[(&str, &str)] = &[
     ("Brak katalogu danych AsOne", "No AsOne data folder"),
     ("Folder bez podpisu da się załadować tylko w trybie dewelopera.", "An unsigned folder can be loaded only in developer mode."),
     ("Dodatek „{id}” jest już załadowany – najpierw go wyrzuć.", "The add-on “{id}” is already loaded – remove it first."),
+    ("Dodatek „{id}” jest już załadowany z innego miejsca", "The add-on “{id}” is already loaded from another location"),
     ("Paczka podpisana nieznanym kluczem – załadujesz ją tylko w trybie dewelopera.", "The package is signed with an unknown key – it can be loaded only in developer mode."),
     ("Paczka bez podpisu – załadujesz ją tylko w trybie dewelopera.", "The package is unsigned – it can be loaded only in developer mode."),
     ("{path}: poza katalogiem dodatków", "{path}: outside the add-ons folder"),
