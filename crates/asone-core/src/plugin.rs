@@ -348,6 +348,9 @@ pub fn open_package(bytes: &[u8], trusted: &[TrustedKey]) -> Result<Plugin, Stri
         return Err(format!("Za dużo plików w paczce (limit {MAX_ENTRIES})"));
     }
     let mut files = BTreeMap::new();
+    // Pliki bez kompresji zajmują razem najwyżej tyle, co paczka – więcej znaczy, że wpisy wskazują te same dane
+    // (bez tej granicy 16 takich wpisów zajęłoby w pamięci 16 razy więcej niż paczka).
+    let mut left = bytes.len() as u64;
     for i in 0..archive.len() {
         // Surowe dane: paczka jest bez kompresji, a skróty i podpis sprawdzają treść.
         let mut entry = archive.by_index_raw(i).map_err(|e| format!("Uszkodzona paczka: {e}"))?;
@@ -362,7 +365,9 @@ pub fn open_package(bytes: &[u8], trusted: &[TrustedKey]) -> Result<Plugin, Stri
             return Err("Paczka musi być bez kompresji i szyfrowania – zbuduj ją poleceniem asone-cli plugin pack".into());
         }
         let mut data = Vec::new();
-        entry.by_ref().take(MAX_PACKAGE + 1).read_to_end(&mut data).map_err(|e| format!("Uszkodzona paczka: {e}"))?;
+        entry.by_ref().take(left + 1).read_to_end(&mut data).map_err(|e| format!("Uszkodzona paczka: {e}"))?;
+        left =
+            left.checked_sub(data.len() as u64).ok_or_else(|| "Uszkodzona paczka: pliki zajmują więcej miejsca niż paczka".to_string())?;
         if files.insert(name.clone(), data).is_some() {
             return Err(format!("Plik {name} występuje w paczce dwa razy"));
         }
@@ -637,6 +642,21 @@ mod tests {
         assert!(err(rebuild(&|e| e[1].0 = "../dodatek.wasm".into())).contains("Niedozwolona nazwa"));
         // Nie-ZIP.
         assert!(open_package(b"to nie zip", &[]).unwrap_err().contains("To nie jest paczka"));
+    }
+
+    #[test]
+    fn wpisy_ze_wspolnymi_danymi() {
+        // Kilka wpisów wskazujących ten sam plik w paczce: odmowa, zanim pamięć urośnie ponad rozmiar paczki.
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("dodatek.wasm", options).unwrap();
+        zip.write_all(&vec![0; 64 << 10]).unwrap();
+        for i in 0..4 {
+            zip.shallow_copy_file("dodatek.wasm", &format!("kopia{i}.wasm")).unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        assert!(bytes.len() < 2 * (64 << 10));
+        assert!(open_package(&bytes, &[]).unwrap_err().contains("więcej miejsca niż paczka"));
     }
 
     #[test]

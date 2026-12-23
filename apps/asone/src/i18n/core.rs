@@ -156,6 +156,7 @@ pub static EN_CORE: &[(&str, &str)] = &[
     ("Paczka za duża (limit {} MB)", "Package too large (limit {0} MB)"),
     ("To nie jest paczka dodatku AsOne: {}", "This is not an AsOne add-on package: {0}"),
     ("Za dużo plików w paczce (limit {})", "Too many files in the package (limit {0})"),
+    ("Uszkodzona paczka: pliki zajmują więcej miejsca niż paczka", "Damaged package: the files take up more space than the package"),
     ("Uszkodzona paczka: {}", "Damaged package: {0}"),
     ("Niedozwolona nazwa w paczce: {}", "Name not allowed in the package: {0}"),
     ("Paczka musi być bez kompresji i szyfrowania – zbuduj ją poleceniem asone-cli plugin pack", "The package must not be compressed or encrypted – build it with asone-cli plugin pack"),
