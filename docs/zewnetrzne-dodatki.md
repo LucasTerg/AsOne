@@ -30,8 +30,9 @@ Przełącznik na dole sekcji. Z nim AsOne ładuje także:
 
 Takie dodatki są na liście oznaczone jako niepodpisane albo z nieznanym kluczem. Po wyłączeniu trybu zostają na
 liście, ale nie działają. Paczka bez zaufanego podpisu nie zastępuje dodatku podpisanego zaufanym kluczem –
-żeby testować własną wersję, najpierw go wyrzuć. Uszkodzony podpis (zmieniony, dodany albo usunięty plik) jest
-błędem zawsze, także w trybie dewelopera.
+żeby testować własną wersję, najpierw go wyrzuć. W paczce z podpisem zmieniony, dodany albo usunięty plik dodatku
+psuje podpis i jest błędem zawsze, także w trybie dewelopera (paczka bez pliku `asone-addon.sig` jest po prostu
+niepodpisana).
 
 ## Folder dodatku
 
@@ -85,6 +86,7 @@ Nieznane pola są błędem – AsOne pokazuje komunikat zamiast zgadywać.
 Paczki buduje i podpisuje `asone-cli` (z tego repozytorium):
 
 ```sh
+mkdir -m 700 -p ~/klucze                              # folder tylko dla Ciebie
 asone-cli plugin keygen ~/klucze/asone-podpis.pem      # raz: nowy klucz, wypisuje klucz publiczny
 asone-cli plugin pack moj-dodatek --key ~/klucze/asone-podpis.pem
 asone-cli plugin check kontrola-jakosci-0.1.0.asone   # opis, pliki i kto podpisał
