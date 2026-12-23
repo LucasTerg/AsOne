@@ -41,11 +41,11 @@ pub const ADDONS: [Addon; 3] = [
         programs: "Thunderbird",
         icon: Icon::Mail,
         source: Source::File {
-            url: "https://github.com/lukasz-sklad/asone-addons/releases/download/v0.1.0/asone-thunderbird-0.1.0.xpi",
-            sha256: "14a616bbdda1a84a2a108dc88ae3bff458e046c95dd2b2eb74a66ec06964e8cb",
+            url: "https://github.com/lukasz-sklad/asone-addons/releases/download/v0.1.1/asone-thunderbird-0.1.1.xpi",
+            sha256: "0da97a83fe888f5aaba4b1a398630a5a6a20ce58373f3eb80f1e4ba1a596383e",
         },
     },
-    Addon { programs: "Firefox", icon: Icon::Browser, source: Source::Soon },
+    Addon { programs: "Firefox", icon: Icon::Browser, source: Source::Page("https://addons.mozilla.org/firefox/addon/asone/") },
     Addon { programs: "Chrome, Brave, Edge", icon: Icon::Browser, source: Source::Soon },
 ];
 
