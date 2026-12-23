@@ -237,7 +237,8 @@ impl Plugins {
         self.save(&state)
     }
 
-    /// Działający dodatek współpracujący z dodatkiem przeglądarki o tym adresie (`chrome-extension://…`).
+    /// Działający dodatek współpracujący z dodatkiem przeglądarki o tym adresie (`chrome-extension://…`). Gdy jest ich
+    /// kilka (np. folder w trybie dewelopera obok paczki) – najpierw podpisany zaufanym kluczem.
     pub fn for_origin(&self, origin: &str) -> Option<(Manifest, Signer)> {
         let id = origin.strip_prefix("chrome-extension://")?.trim_end_matches('/');
         self.list()
@@ -245,7 +246,8 @@ impl Plugins {
             .into_iter()
             .filter(|item| item.active)
             .filter_map(|item| item.loaded.ok())
-            .find(|(m, _)| m.chrome_id.as_deref() == Some(id))
+            .filter(|(m, _)| m.chrome_id.as_deref() == Some(id))
+            .min_by_key(|(_, signer)| !signer.trusted())
     }
 }
 
@@ -393,6 +395,15 @@ mod tests {
         let plugins = Plugins { root: Some(tmp.join("plugins")), trusted };
         plugins.load(&package_with(&tmp, "a", Some(&key))).unwrap();
         plugins.set_developer(true).unwrap();
+        // Ten sam dodatek przeglądarki w folderze, wyżej na liście: okno zgody pokazuje zaufaną paczkę.
+        let folder = tmp.join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(plugin::MANIFEST), manifest("0")).unwrap();
+        plugins.load(&folder).unwrap();
+        assert!(matches!(&plugins.list().items[0].source, Source::Folder(_)));
+        let origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+        assert!(matches!(plugins.for_origin(origin), Some((_, Signer::Trusted("test")))));
+        plugins.remove(&Source::Folder(folder.canonicalize().unwrap())).unwrap();
         // W trybie dewelopera paczka bez zaufanego podpisu nie nadpisuje zaufanej kopii.
         assert!(plugins.load(&package(&tmp, "a", false)).unwrap_err().contains("zaufanym podpisem"));
         assert!(plugins.load(&package(&tmp, "a", true)).unwrap_err().contains("zaufanym podpisem"));
