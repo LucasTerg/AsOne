@@ -49,8 +49,10 @@ pub struct TrustedKey {
 
 /// Klucze opiekuna AsOne i współautora dodatków. Nowy klucz: `asone-cli plugin keygen` – tutaj tylko część
 /// publiczna; prywatna nigdy nie trafia do repozytorium.
-pub static TRUSTED_KEYS: &[TrustedKey] =
-    &[TrustedKey { owner: "lukasz-sklad", public: "a0676bd3b6a452d73d8ea95c0519c7e8b95be220d792ae6f70337b51234a13e7" }];
+pub static TRUSTED_KEYS: &[TrustedKey] = &[
+    TrustedKey { owner: "LucasTerg", public: "a7af64b7be45927fbd0ad44c70306c21d4bb47789a22f4d41c864a4e4db713c3" },
+    TrustedKey { owner: "lukasz-sklad", public: "a0676bd3b6a452d73d8ea95c0519c7e8b95be220d792ae6f70337b51234a13e7" },
+];
 
 /// Kto podpisał paczkę.
 #[derive(Clone, Debug, PartialEq, Eq)]
